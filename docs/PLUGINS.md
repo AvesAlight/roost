@@ -2,7 +2,7 @@
 
 A plugin polls a source on each dispatcher tick and returns IRC events. It owns a config slice at `config.plugins[name]` and a state slice at `state.plugins[name]`. The same name keys both.
 
-The built-ins (`github-prs`, `github-issues`, `github-new-issues`, `github-new-prs`, `github-commits`, `circleci`) all use this contract. External plugins load via `plugin_paths` in your dispatcher config and use the same contract.
+There is one contract. The bundled plugins (`github-prs`, `github-issues`, `github-new-issues`, `github-new-prs`, `github-commits`, `circleci`, `linear-issues`, `linear-new-issues`) are written exactly like an external one: each imports only `roost/plugin` and its own directory, and registers from its directory's `index.ts`. External plugins load via `plugin_paths` in your dispatcher config.
 
 ## The seam
 
@@ -22,7 +22,7 @@ import {
 } from 'roost/plugin'
 ```
 
-`PluginConfig` is `{ project?, repo?, irc?: { project_channel? }, plugins? }`. The dispatcher passes the full config at runtime. Type your method parameters as `PluginConfig` and read your slice via `BasePlugin.pluginConfig<T>(config)`. Put everything else you need in your slice.
+`PluginConfig` is `{ project?, repo?, irc?: { project_channel? }, agent_logins?, plugins? }`. The dispatcher passes the full config at runtime. Type your method parameters as `PluginConfig` and read your slice via `BasePlugin.pluginConfig<T>(config)`. Put everything else you need in your slice.
 
 Shared helpers, so you don't copy the built-ins' internals:
 
@@ -34,6 +34,10 @@ Shared helpers, so you don't copy the built-ins' internals:
 | `trackedRefusal(label, action)` | Reply when a DM tries to change an entry in tracked `config.json`. |
 | `CooldownGate` | One warning per window per key. `claim(key, now)` checks and records; `clear(key)` resets. |
 | `resolveProjectChannel(config)` | The project channel. Your constructor already gets it as `defaultChannel`, so use this only on config-only paths. |
+| `defaultProject`, `isMultiRepo`, `channelSlug`, `issueChannel`, `linearIssueChannel` | Project name and per-issue channel names, matching what the dispatcher and the bundled plugins use. |
+| `shortSha(sha)` | Short form of a commit sha for messages. |
+| `observeRateLimitFromInfo`, `WARN_COOLDOWN_MS`, `RateLimitInfo`, `RateLimitStatics` | Warn once before an API's rate limit runs out. |
+| `provide(name, value)`, `lookup(name)` | Hand another plugin a value without importing it. See "Plugin-to-plugin" below. |
 | `noteFailure(prevError, why, say, failText)` | One post per distinct failure. Returns `{ error, messages }`; store `error` in your state slice and pass it back as `prevError` next tick. Survives a dispatcher restart because it lives in your state. |
 | `noteRecovery(prevError, say, text)` | One post when a source that was failing reads again. Pair it with `noteFailure`. |
 | `mergeSeen(ids, prevSeen, max)` | Newest-first list of handled ids, capped at `max`. |
@@ -45,7 +49,7 @@ Shared helpers, so you don't copy the built-ins' internals:
 
 `noteFailure` and `CooldownGate` both limit repeat warnings. Use `noteFailure` when you want one post per distinct reason, a recovery post, and memory across restarts. Use `CooldownGate` when you want a time window held in memory with no recovery post.
 
-The built-in `circleci` plugin imports only from this surface. It's a working example.
+Every bundled plugin under `src/orchestrator/plugins/<dir>/` imports only from this surface, and lint enforces it. `circleci/` is the smallest working example.
 
 ## Contract
 
@@ -111,7 +115,17 @@ Plugins that used to receive every `Command` via `handleCommand` (the central pa
 
 Each `plugin_paths` entry is imported for its side effects. The module must call `registerPlugin(name, factory, description?)` at the top level. If you bury the call in a function or a default export, the module registers nothing and the dispatcher fails at boot with `plugin_paths module registered no plugin: <path>`. The optional `description` string appears in `help plugins` output, so operators discovering plugins before touching config get a one-liner for each.
 
-`registerPlugin` throws on duplicate names. Built-in names are reserved. Pick a unique slug like `acme-deploys` or `linear-issues`.
+`registerPlugin` throws on a duplicate name, with one exception: a `plugin_paths` plugin may take a bundled plugin's name. It replaces the bundled one, and the dispatcher logs the replacement. Two `plugin_paths` plugins with the same name still throw. For a new plugin, pick a unique slug like `acme-deploys`.
+
+## Forking a bundled plugin
+
+Copy the plugin's directory into your project, for example `src/orchestrator/plugins/circleci/` without its `__tests__/`. Change every `'../../plugin-api.js'` import to `'roost/plugin'`. Point `plugin_paths` at the copy's `index.ts`. Your copy keeps the bundled name, so it reads the same config slice and state slice and replaces the bundled plugin at boot.
+
+## Plugin-to-plugin
+
+Plugins don't import each other. When one needs something another knows, the knowing plugin calls `provide(name, value)` from its entry module and the other calls `lookup(name)` at use time. `lookup` returns `undefined` when nothing provides the name, so handle that. The last `provide` wins, so a forked copy's provider replaces the bundled one.
+
+One name ships today. `PR_CHANNEL_LINKS` is a `PrChannelLinks`: `watchChannels(config)` lists every channel a linked PR could route to, and `resolve(config, log)` returns a per-tick `(repo, number) => channels` lookup. `linear/` provides it from Linear issue attachments. `github-prs` uses it to route a PR's events to the Linear issue channels it's attached to.
 
 ## Minimal example
 
@@ -165,7 +179,7 @@ Relative `plugin_paths` resolve against `.orchestrator/`. Absolute paths work to
 
 - `plugin_paths` entry won't import: missing file, syntax error, top-level throw.
 - `plugin_paths` module that registers nothing: `plugin_paths module registered no plugin: <path>`. Check that it calls `registerPlugin` from `roost/plugin` at top level.
-- Duplicate `registerPlugin` name.
+- Duplicate `registerPlugin` name, other than a `plugin_paths` plugin replacing a bundled one.
 - `config.plugins[name]` with no matching registration: `unknown plugin in config: <name>. available: ...`.
 
 ## Development workflow

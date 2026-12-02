@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, spyOn } from 'bun:test'
 import {
   BasePlugin,
   priorityOf,
@@ -8,6 +8,8 @@ import {
   registerPlugin,
   unregisterPlugin,
   getPluginFactory,
+  markRegisteredAsBundled,
+  registeredPlugins,
 } from '../plugin.js'
 import type { OrchestratorConfig } from '../config.js'
 import { dispatchMessages } from '../dispatch.js'
@@ -194,9 +196,23 @@ describe('registerPlugin collision guard', () => {
     }
   })
 
-  it('rejects an external attempt to shadow a built-in name', async () => {
+  it('lets a later registration replace a built-in once, then guards it again', async () => {
     await import('../registry.js')
-    expect(() => registerPlugin('github-prs', (dc) => new StubPlugin(dc))).toThrow(/already registered: github-prs/)
+    const bundled = getPluginFactory('github-prs')!
+    const description = registeredPlugins().find(p => p.name === 'github-prs')?.description
+    const logs = spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const external = (dc: string) => new StubPlugin(dc)
+      registerPlugin('github-prs', external)
+      expect(getPluginFactory('github-prs')).toBe(external)
+      expect(logs.mock.calls.map(c => String(c[0])).join('')).toContain('github-prs: replacing the bundled plugin')
+      expect(() => registerPlugin('github-prs', (dc) => new StubPlugin(dc))).toThrow(/already registered: github-prs/)
+    } finally {
+      logs.mockRestore()
+      unregisterPlugin('github-prs')
+      registerPlugin('github-prs', bundled, description)
+      markRegisteredAsBundled()
+    }
   })
 
   it('unregisterPlugin returns true when present, false when absent', () => {

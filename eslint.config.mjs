@@ -10,7 +10,9 @@ export default tseslint.config(
   {
     // Bundled plugins build from the public `roost/plugin` surface alone, so
     // a project can copy one and run it via plugin_paths.
-    files: ["src/orchestrator/plugins/{circleci,github,linear}/*.ts"],
+    files: ["src/orchestrator/plugins/*/*.ts"],
+    // Shared plugin-api internals keep their own unit tests.
+    ignores: ["src/orchestrator/plugins/__tests__/**"],
     rules: {
       "no-restricted-imports": ["error", {
         patterns: [{
