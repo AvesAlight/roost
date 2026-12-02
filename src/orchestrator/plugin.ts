@@ -13,6 +13,8 @@ export interface PluginConfig {
   irc?: {
     project_channel?: string
   }
+  // GitHub logins of the agents, so plugins can tell agent activity from human.
+  agent_logins?: string[]
   plugins?: Record<string, unknown>
 }
 

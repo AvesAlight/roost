@@ -83,3 +83,18 @@ describe('runWithTimeout', () => {
     expect(res).toEqual({ code: 3, stdout: 'hello\n', stderr: 'oops\n', timedOut: false })
   })
 })
+
+describe('public naming and rate-limit exports', () => {
+  it('are reachable through plugin-api', async () => {
+    const api = await import('../../plugin-api.js')
+    for (const name of [
+      'channelSlug', 'defaultProject', 'isMultiRepo', 'issueChannel', 'linearIssueChannel',
+      'shortSha', 'observeRateLimitFromInfo',
+    ] as const) {
+      expect(typeof api[name]).toBe('function')
+    }
+    expect(api.WARN_COOLDOWN_MS).toBeGreaterThan(0)
+    expect(api.isMultiRepo({ repo: 'o/r' })).toBe(false)
+    expect(api.channelSlug({}, 'Org/My_Repo')).toBe('my-repo')
+  })
+})

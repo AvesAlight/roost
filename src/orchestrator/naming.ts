@@ -1,7 +1,6 @@
 // Project-namespaced names. Single source of truth for the prefix shape;
 // operator-facing description lives in DISPATCHER.md.
 
-import type { OrchestratorConfig } from './config.js'
 import type { PluginConfig } from './plugin.js'
 
 export function resolveProjectChannel(config: PluginConfig): string {
@@ -42,7 +41,7 @@ export function defaultProject(config: PluginConfig): string {
   throw new Error('no project: multi-repo mode (no `config.repo`) requires `config.project` set in config.json')
 }
 
-export function isMultiRepo(config: OrchestratorConfig): boolean {
+export function isMultiRepo(config: PluginConfig): boolean {
   return !config.repo
 }
 
@@ -62,7 +61,7 @@ export function repoSlug(repo: string): string {
 
 // Slug segment for an entry's repo in the active mode — undefined in single-repo
 // mode (callers omit the segment), repoSlug in multi-repo mode.
-export function channelSlug(config: OrchestratorConfig, repo: string | undefined): string | undefined {
+export function channelSlug(config: PluginConfig, repo: string | undefined): string | undefined {
   if (!isMultiRepo(config)) return undefined
   if (!repo) {
     throw new Error('channelSlug: multi-repo mode requires repo on every entry/event')

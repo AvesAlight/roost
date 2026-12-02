@@ -1,4 +1,4 @@
-// Public surface for external plugins — reach here via the `roost/plugin`
+// Public surface for every plugin, bundled or external — reach here via the `roost/plugin`
 // exports map: extend, register, type, plus the shared grammar, watch-list and
 // bookkeeping helpers (failure notes, seen ids, post cap, runner) the built-ins
 // or external plugins would otherwise copy. Adding to this is a deliberate API
@@ -30,7 +30,7 @@ export {
   type WatchCommand,
 } from './plugins/grammar.js'
 
-export { addChannelsToEntry, applyUnwatchEntry, trackedRefusal } from './plugins/_shared.js'
+export { addChannelsToEntry, applyUnwatchEntry, shortSha, trackedRefusal } from './plugins/_shared.js'
 
 export {
   capPosts,
@@ -43,6 +43,21 @@ export {
   type Say,
 } from './plugins/_helpers.js'
 
-export { CooldownGate } from './plugins/_rate-limit.js'
+export {
+  CooldownGate,
+  observeRateLimitFromInfo,
+  WARN_COOLDOWN_MS,
+  type RateLimitInfo,
+  type RateLimitStatics,
+} from './plugins/_rate-limit.js'
 
-export { resolveProjectChannel } from './naming.js'
+export {
+  channelSlug,
+  defaultProject,
+  isMultiRepo,
+  issueChannel,
+  linearIssueChannel,
+  resolveProjectChannel,
+} from './naming.js'
+
+export { lookup, provide, PR_CHANNEL_LINKS, type PrChannelLinks } from './plugin-links.js'
