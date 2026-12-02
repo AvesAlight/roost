@@ -1,7 +1,13 @@
-import type { OrchestratorConfig } from '../../config.js'
-import { resolveRepoEntry } from '../../config.js'
-import { channelSlug, defaultProject, issueChannel, resolveProjectChannel } from '../../naming.js'
-import type { PluginTickResult, PluginMessage } from '../../plugin.js'
+import {
+  channelSlug,
+  defaultProject,
+  issueChannel,
+  resolveProjectChannel,
+  type PluginConfig,
+  type PluginMessage,
+  type PluginTickResult,
+} from '../../plugin-api.js'
+import { resolveRepoEntry } from './entries.js'
 import { GhBase } from './base.js'
 import { snapshotIssueFromNode } from './scraper.js'
 import { GhError, isRateLimitError, rateLimitKind, type BatchOutcome, type GhIssueNode } from './github-api.js'
@@ -14,7 +20,7 @@ export class GitHubIssuesPlugin extends GhBase {
   protected readonly target = null
   protected readonly label = 'issue'
 
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     return this.entryChannels(config, this.watched(config))
   }
 
@@ -38,7 +44,7 @@ export class GitHubIssuesPlugin extends GhBase {
   }
 
   async runTick(
-    config: OrchestratorConfig,
+    config: PluginConfig,
     prevState: unknown
   ): Promise<PluginTickResult> {
     const project = defaultProject(config)

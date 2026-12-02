@@ -13,12 +13,20 @@
 // No `assertRepoMode` — every entry statically requires `repo`, and the
 // use case is cross-repo by design.
 
-import type { Command } from '../../dispatcher-dm-handler.js'
-import type { OrchestratorConfig } from '../../config.js'
-import type { ParseResult, PluginTickResult, PluginMessage } from '../../plugin.js'
-import { resolveProjectChannel } from '../../naming.js'
-import { addChannelsToEntry, applyUnwatchEntry, trackedRefusal, shortSha } from '../_shared.js'
-import { tryClaimPerRepo, type PerRepoCommand } from '../grammar.js'
+import {
+  addChannelsToEntry,
+  applyUnwatchEntry,
+  resolveProjectChannel,
+  shortSha,
+  trackedRefusal,
+  tryClaimPerRepo,
+  type Command,
+  type ParseResult,
+  type PerRepoCommand,
+  type PluginConfig,
+  type PluginMessage,
+  type PluginTickResult,
+} from '../../plugin-api.js'
 import type { GhCommit } from './github-api.js'
 import { GhPluginBase } from './base.js'
 
@@ -77,7 +85,7 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     return tryClaimPerRepo('repo', line)
   }
 
-  handleCommand(merged: OrchestratorConfig, local: OrchestratorConfig, cmd: Command): string | null {
+  handleCommand(merged: PluginConfig, local: PluginConfig, cmd: Command): string | null {
     if (cmd.kind === 'list') return this.formatListSection(merged)
     if (cmd.kind === 'help') return this.formatHelpSection()
     if (cmd.kind === 'plugin' && cmd.plugin === this.name) {
@@ -88,11 +96,11 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     return null
   }
 
-  private mergedWatched(config: OrchestratorConfig): CommitWatchEntry[] {
+  private mergedWatched(config: PluginConfig): CommitWatchEntry[] {
     return this.pluginConfig<CommitsPluginConfig>(config)?.watched ?? []
   }
 
-  private applyWatchRepo(merged: OrchestratorConfig, local: OrchestratorConfig, repo: string, branch: string | null, path: string | null, channels: string[]): string {
+  private applyWatchRepo(merged: PluginConfig, local: PluginConfig, repo: string, branch: string | null, path: string | null, channels: string[]): string {
     const labelStr = formatRepoSpec(repo, branch, path)
     const match = (e: CommitWatchEntry) => matchesEntry(e, repo, branch, path)
     if (!this.mergedWatched(merged).some(match)) {
@@ -112,7 +120,7 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     return addChannelsToEntry(localEntry, channels, labelStr)
   }
 
-  private applyUnwatchRepo(merged: OrchestratorConfig, local: OrchestratorConfig, repo: string, branch: string | null, path: string | null): string {
+  private applyUnwatchRepo(merged: PluginConfig, local: PluginConfig, repo: string, branch: string | null, path: string | null): string {
     return applyUnwatchEntry<CommitWatchEntry>(
       this.mergedWatched(merged),
       this.pluginConfig<CommitsPluginConfig>(local)?.watched ?? [],
@@ -121,7 +129,7 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     )
   }
 
-  private formatListSection(merged: OrchestratorConfig): string {
+  private formatListSection(merged: PluginConfig): string {
     // Dedup by (repo, effective branch, path) — matches scrape behavior.
     const entries = this.mergedWatched(merged)
     const byKey = new Map<string, { repo: string; branch: string; path: string | null; channels: Set<string> }>()
@@ -156,7 +164,7 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     ].join('\n')
   }
 
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     const slice = this.pluginConfig<CommitsPluginConfig>(config) ?? {}
     const chans = new Set<string>()
     for (const e of slice.watched ?? []) {
@@ -165,7 +173,7 @@ export class GitHubCommitsPlugin extends GhPluginBase {
     return [...chans]
   }
 
-  async runTick(config: OrchestratorConfig, prevState: unknown): Promise<PluginTickResult> {
+  async runTick(config: PluginConfig, prevState: unknown): Promise<PluginTickResult> {
     const slice = this.pluginConfig<CommitsPluginConfig>(config) ?? {}
     const watched = slice.watched ?? []
     const prev = prevState as CommitsPluginState | null

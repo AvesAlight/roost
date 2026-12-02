@@ -10,7 +10,7 @@ import type { Command } from '../../../dispatcher-dm-handler.js'
 import type { PrSnap, IssueSnap } from '../types.js'
 import { GhClient, type BatchOutcome, type GhPrNode, type GhIssueNode } from '../github-api.js'
 import type { OrchestratorEvent } from '../diff.js'
-import { stubRateLimit } from './gh-test-helpers.js'
+import { stubPrLinks, stubRateLimit } from './gh-test-helpers.js'
 
 // Test helpers — wrap the plugin-owned shapes in the dispatcher's
 // `{kind:'plugin'}` envelope so test call sites stay readable.
@@ -384,6 +384,7 @@ describe('GitHubPrsPlugin.runTick — pr_no_linked_issues notification', () => {
 })
 
 describe('GitHubPrsPlugin.runTick — Linear attachment cross-link', () => {
+  const setPrLinks = stubPrLinks()
   stubRateLimit()
 
   type Attachment = { id: string; sourceType: string | null; url: string | null }
@@ -393,7 +394,7 @@ describe('GitHubPrsPlugin.runTick — Linear attachment cross-link', () => {
 
   function plugin(query: QueryFn | null): GitHubPrsPlugin {
     const p = new GitHubPrsPlugin('#proj')
-    p._setLinearQueryForTest(query)
+    setPrLinks(query)
     return p
   }
 
@@ -441,6 +442,33 @@ describe('GitHubPrsPlugin.runTick — Linear attachment cross-link', () => {
         'C-1': [attachment('https://github.com/avesalight/roost/pull/9')],
       })).runTick(cfg, { prs: {} })
       expect(result.messages[0]?.channels).toContain('#proj-issue-c-1')
+    } finally { spy.mockRestore() }
+  })
+
+  it('with nothing providing PR links, routes no Linear channels and logs once', async () => {
+    const ev: OrchestratorEvent = {
+      kind: 'pr_review_comment',
+      repo: 'org/repo', pr: 25, url: 'https://github.com/org/repo/pull/25',
+      author: 'alice', body: 'x', body_preview: 'x', is_worker_reply: false,
+      comment_id: 1, comment_url: 'https://example.com/c/1',
+      linked_issues: [],
+    } as OrchestratorEvent
+    const spy = stubPr({ snap: fakePrSnap({ linked_issues: [] }), events: [ev] })
+    try {
+      const cfg: OrchestratorConfig = {
+        project: 'proj', repo: 'org/repo',
+        plugins: {
+          'github-prs': { watched: [{ number: 25 }] },
+          'linear-issues': { watched: [{ identifier: 'C-758' }] },
+        },
+      }
+      setPrLinks(null)
+      const logs: string[] = []
+      const p = new GitHubPrsPlugin('#proj', m => { logs.push(m) })
+      const first = await p.runTick(cfg, { prs: {} })
+      await p.runTick(cfg, first.state)
+      expect(first.messages.flatMap(m => m.channels)).not.toContain('#proj-issue-c-758')
+      expect(logs.filter(l => l.includes('nothing provides')).length).toBe(1)
     } finally { spy.mockRestore() }
   })
 
@@ -1874,6 +1902,7 @@ describe('GhPluginBase.observeRateLimit — graphql budget', () => {
 // what they can't reach: github-prs and the Linear watch's channels.
 
 describe('github-prs with Linear watches that name channels', () => {
+  const setPrLinks = stubPrLinks()
   stubRateLimit()
 
   const prComment = {
@@ -1887,7 +1916,7 @@ describe('github-prs with Linear watches that name channels', () => {
   // Linear reports PR 25 attached to `linearId`.
   function prPlugin(linearId: string): GitHubPrsPlugin {
     const p = new GitHubPrsPlugin('#proj')
-    p._setLinearQueryForTest(async () => ({
+    setPrLinks(async () => ({
       nodes: [{
         identifier: linearId,
         attachments: { nodes: [{ id: 'a1', sourceType: 'github', url: 'https://github.com/org/repo/pull/25' }] },
@@ -1903,6 +1932,7 @@ describe('github-prs with Linear watches that name channels', () => {
   })
 
   it('desiredChannels declares the Linear watch channels, not its default channel', () => {
+    setPrLinks(async () => ({ nodes: [], hasNextPage: false }))
     const cfg = cfgWith({ number: 25 }, { identifier: 'C-1', channels: ['#leads'] })
     const chans = new GitHubPrsPlugin('#proj').desiredChannels(cfg)
     expect(chans).toContain('#leads')

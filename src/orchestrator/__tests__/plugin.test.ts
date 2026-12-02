@@ -9,7 +9,7 @@ import {
   unregisterPlugin,
   getPluginFactory,
 } from '../plugin.js'
-import { resolveRepoEntry, type OrchestratorConfig } from '../config.js'
+import type { OrchestratorConfig } from '../config.js'
 import { dispatchMessages } from '../dispatch.js'
 import type { RoostIrcClient } from '../../irc-client.js'
 
@@ -44,23 +44,6 @@ describe('BasePlugin.resolveChannels', () => {
   })
 })
 
-describe('resolveRepoEntry', () => {
-  it('returns repo, number, and channels (defaulting channels to [])', () => {
-    expect(resolveRepoEntry({ number: 5 }, 'org/repo')).toEqual({ repo: 'org/repo', number: 5, channels: [] })
-  })
-
-  it('honors entry-specific repo override', () => {
-    expect(resolveRepoEntry({ repo: 'other/repo', number: 5 }, 'org/repo')).toEqual({ repo: 'other/repo', number: 5, channels: [] })
-  })
-
-  it('passes channels through', () => {
-    expect(resolveRepoEntry({ number: 5, channels: ['#a', '#b'] }, 'org/repo')).toEqual({ repo: 'org/repo', number: 5, channels: ['#a', '#b'] })
-  })
-
-  it('throws when no repo available', () => {
-    expect(() => resolveRepoEntry({ number: 5 })).toThrow(/missing repo/)
-  })
-})
 
 // End-to-end seam test: a stub plugin defines its own event kind and config
 // slice, registers via the registry, and ticks through dispatch. Proves the

@@ -1,5 +1,7 @@
 import type { OrchestratorEvent, CommentEvent, ReviewEvent, LabelEvent, CiEvent, StateChangeEvent, SeedEvent } from './diff.js'
-import { shortSha } from '../_shared.js'
+import {
+  shortSha,
+} from '../../plugin-api.js'
 
 // Comment-style kinds render as three lines (header + body + url); the rest
 // render as a single line via formatEvent.

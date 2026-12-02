@@ -33,7 +33,7 @@ import type { OrchestratorConfig } from '../../../config.js'
 import type { PluginTickResult } from '../../../plugin.js'
 import type { OrchestratorEvent } from '../diff.js'
 import type { PrSnap, IssueSnap, PrPluginState, IssuePluginState } from '../types.js'
-import { stubRateLimit } from './gh-test-helpers.js'
+import { stubPrLinks, stubRateLimit } from './gh-test-helpers.js'
 
 function prsConfig(): OrchestratorConfig {
   return { project: 'proj', repo: 'org/repo', plugins: { 'github-new-prs': { watched: [{ repo: 'org/repo' }] } } }
@@ -246,6 +246,7 @@ function stubGhSpawn(stdout: string, exitCode: number, stderr = ''): { mockResto
 }
 
 describe('gh-call resilience — per-N skip path (issues/prs)', () => {
+  const setPrLinks = stubPrLinks()
   stubRateLimit()
   beforeEach(() => { GhPluginBase.resetBreakerForTest() })
   afterEach(() => { GhPluginBase.resetBreakerForTest() })
@@ -264,7 +265,7 @@ describe('gh-call resilience — per-N skip path (issues/prs)', () => {
         },
       }
       const plugin = new GitHubPrsPlugin('#proj-leads')
-      plugin._setLinearQueryForTest(linearStub({ 'TEAM-7': ['https://github.com/org/repo/pull/1'] }))
+      setPrLinks(linearStub({ 'TEAM-7': ['https://github.com/org/repo/pull/1'] }))
       const prev: PrPluginState = { prs: { 'org/repo#1': prevPr1, 'org/repo#2': prevPr2 } }
       const results = await runTicks(plugin, config, prev, READ_FAILURE_THRESHOLD)
       const result = results[results.length - 1]!

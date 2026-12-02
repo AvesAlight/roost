@@ -10,12 +10,6 @@ const execFileP = promisify(execFile)
 // Bump triggers a one-time re-seed via loadState().
 export const SCHEMA_VERSION = 4
 
-export interface WatchedEntry {
-  repo?: string
-  number: number
-  channels?: string[]
-}
-
 export interface OrchestratorConfig extends PluginConfig {
   irc?: {
     nick?: string
@@ -62,30 +56,6 @@ export async function loadConfigBase(stateDir: string): Promise<OrchestratorConf
   const file = Bun.file(path)
   if (!(await file.exists())) throw new Error(`config missing: ${path}`)
   return (await file.json()) as OrchestratorConfig
-}
-
-// Tracked-only; see `Plugin.assertRepoMode` for rationale. Mode invariants:
-//   single-repo (topRepo set):   entryRepo must be absent or equal topRepo.
-//   multi-repo  (topRepo unset): entryRepo must be set — no inherit target.
-export function assertEntryRepoMode(
-  pluginName: string,
-  entryId: string,
-  entryRepo: string | undefined,
-  topRepo: string | undefined,
-): void {
-  if (topRepo) {
-    if (entryRepo != null && entryRepo !== topRepo) {
-      throw new Error(
-        `single-repo mode (config.repo=${topRepo}) but ${pluginName} ${entryId} pins repo=${entryRepo}; remove or align`
-      )
-    }
-  } else {
-    if (!entryRepo) {
-      throw new Error(
-        `multi-repo mode (no config.repo) requires repo on every entry — ${pluginName} ${entryId} is missing one`
-      )
-    }
-  }
 }
 
 export async function loadLocalOverlay(stateDir: string): Promise<OrchestratorConfig> {
@@ -351,12 +321,6 @@ export async function writeLastError(stateDir: string, tb: string): Promise<void
 
 export async function clearLastError(stateDir: string): Promise<void> {
   try { await unlink(join(stateDir, 'last-error.txt')) } catch { /* ignore if missing */ }
-}
-
-export function resolveRepoEntry(entry: WatchedEntry, defaultRepo?: string): { repo: string; number: number; channels: string[] } {
-  const repo = entry.repo ?? defaultRepo
-  if (!repo) throw new Error(`watched entry missing repo: ${JSON.stringify(entry)}`)
-  return { repo, number: entry.number, channels: entry.channels ?? [] }
 }
 
 export function getPluginState<T>(state: OrchestratorState | null, pluginName: string): T | null {

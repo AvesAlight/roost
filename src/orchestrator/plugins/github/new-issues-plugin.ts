@@ -7,13 +7,20 @@
 // State slice: `{ repos: Record<string, number[]> }`. Seeding (`prev===null`)
 // and first-observation of a new repo entry both capture without emitting.
 // Removed entries are carried forward so remove-then-readd doesn't replay.
-import type { Command } from '../../dispatcher-dm-handler.js'
-import type { OrchestratorConfig } from '../../config.js'
-import { assertEntryRepoMode } from '../../config.js'
-import type { ParseResult, PluginTickResult, PluginMessage } from '../../plugin.js'
-import { resolveProjectChannel } from '../../naming.js'
-import { addChannelsToEntry, applyUnwatchEntry, trackedRefusal } from '../_shared.js'
-import { tryClaimPerRepo, type PerRepoCommand } from '../grammar.js'
+import {
+  addChannelsToEntry,
+  applyUnwatchEntry,
+  resolveProjectChannel,
+  trackedRefusal,
+  tryClaimPerRepo,
+  type Command,
+  type ParseResult,
+  type PerRepoCommand,
+  type PluginConfig,
+  type PluginMessage,
+  type PluginTickResult,
+} from '../../plugin-api.js'
+import { assertEntryRepoMode } from './entries.js'
 import { labelNames, type GhRepoIssue } from './github-api.js'
 import { GhPluginBase } from './base.js'
 
@@ -37,7 +44,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
     return tryClaimPerRepo('new-issues', line)
   }
 
-  handleCommand(merged: OrchestratorConfig, local: OrchestratorConfig, cmd: Command): string | null {
+  handleCommand(merged: PluginConfig, local: PluginConfig, cmd: Command): string | null {
     if (cmd.kind === 'list') return this.formatListSection(merged)
     if (cmd.kind === 'help') return this.formatHelpSection()
     if (cmd.kind === 'plugin' && cmd.plugin === this.name) {
@@ -52,11 +59,11 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
     return null
   }
 
-  private mergedWatched(config: OrchestratorConfig): NewIssuesWatchEntry[] {
+  private mergedWatched(config: PluginConfig): NewIssuesWatchEntry[] {
     return this.pluginConfig<NewIssuesPluginConfig>(config)?.watched ?? []
   }
 
-  private applyWatch(merged: OrchestratorConfig, local: OrchestratorConfig, repo: string, channels: string[]): string {
+  private applyWatch(merged: PluginConfig, local: PluginConfig, repo: string, channels: string[]): string {
     const labelStr = `new-issues ${repo}`
     const match = (e: NewIssuesWatchEntry) => e.repo === repo
     if (!this.mergedWatched(merged).some(match)) {
@@ -72,7 +79,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
     return addChannelsToEntry(localEntry, channels, labelStr)
   }
 
-  private applyUnwatch(merged: OrchestratorConfig, local: OrchestratorConfig, repo: string): string {
+  private applyUnwatch(merged: PluginConfig, local: PluginConfig, repo: string): string {
     return applyUnwatchEntry<NewIssuesWatchEntry>(
       this.mergedWatched(merged),
       this.pluginConfig<NewIssuesPluginConfig>(local)?.watched ?? [],
@@ -81,7 +88,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
     )
   }
 
-  private formatListSection(merged: OrchestratorConfig): string {
+  private formatListSection(merged: PluginConfig): string {
     const entries = this.mergedWatched(merged)
     const byRepo = new Map<string, Set<string>>()
     const order: string[] = []
@@ -114,7 +121,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
   }
 
   // Project channel is unioned in by the orchestrator; per-entry channels join at boot.
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     const slice = this.pluginConfig<NewIssuesPluginConfig>(config) ?? {}
     const chans = new Set<string>()
     for (const entry of slice.watched ?? []) {
@@ -125,7 +132,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
 
   // Tracked-only; see `Plugin.assertRepoMode` for rationale. The repo field
   // is statically required, so the multi-mode missing-repo branch never fires.
-  assertRepoMode(base: OrchestratorConfig): void {
+  assertRepoMode(base: PluginConfig): void {
     const slice = this.pluginConfig<NewIssuesPluginConfig>(base) ?? {}
     const topRepo = base.repo
     for (const entry of slice.watched ?? []) {
@@ -133,7 +140,7 @@ export class GitHubNewIssuesPlugin extends GhPluginBase {
     }
   }
 
-  async runTick(config: OrchestratorConfig, prevState: unknown): Promise<PluginTickResult> {
+  async runTick(config: PluginConfig, prevState: unknown): Promise<PluginTickResult> {
     const slice = this.pluginConfig<NewIssuesPluginConfig>(config) ?? {}
     const watchEntries = slice.watched ?? []
     if (!watchEntries.length) return { state: prevState ?? { repos: {} }, messages: [], channels: [] }
