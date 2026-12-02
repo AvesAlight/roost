@@ -1,17 +1,24 @@
-import type { Command } from '../../dispatcher-dm-handler.js'
-import type { OrchestratorConfig } from '../../config.js'
-import { defaultProject, linearIssueChannel, resolveProjectChannel } from '../../naming.js'
 import {
+  addChannelsToEntry,
+  applyUnwatchEntry,
   BasePlugin,
+  CooldownGate,
   defaultPluginLogger,
+  defaultProject,
+  linearIssueChannel,
+  observeRateLimitFromInfo,
+  resolveProjectChannel,
+  trackedRefusal,
+  type Command,
   type ParseResult,
+  type PluginConfig,
   type PluginLogger,
-  type PluginTickResult,
   type PluginMessage,
-} from '../../plugin.js'
-import { addChannelsToEntry, applyUnwatchEntry, trackedRefusal } from '../_shared.js'
-import { tryClaimPerLinearId, type PerLinearIdCommand } from '../grammar.js'
-import { CooldownGate, observeRateLimitFromInfo, type RateLimitInfo, type RateLimitStatics } from '../_rate-limit.js'
+  type PluginTickResult,
+  type RateLimitInfo,
+  type RateLimitStatics,
+} from '../../plugin-api.js'
+import { tryClaimPerLinearId, type PerLinearIdCommand } from './grammar.js'
 import { LinearClient, LinearError } from './linear-api.js'
 import { LinearScraper } from './scraper.js'
 import { formatLinearMessage } from './format.js'
@@ -60,11 +67,11 @@ export class LinearIssuesPlugin extends BasePlugin {
     return this._envClient
   }
 
-  protected watched(config: OrchestratorConfig): LinearWatchedEntry[] {
+  protected watched(config: PluginConfig): LinearWatchedEntry[] {
     return this.pluginConfig<LinearIssuesPluginConfig>(config)?.watched ?? []
   }
 
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     const entries = this.watched(config)
     if (!entries.length) return []
     const project = defaultProject(config)
@@ -82,7 +89,7 @@ export class LinearIssuesPlugin extends BasePlugin {
     return tryClaimPerLinearId(line)
   }
 
-  handleCommand(merged: OrchestratorConfig, local: OrchestratorConfig, cmd: Command): string | null {
+  handleCommand(merged: PluginConfig, local: PluginConfig, cmd: Command): string | null {
     if (cmd.kind === 'list') return this.formatListSection(merged)
     if (cmd.kind === 'help') return this.formatHelpSection()
     if (cmd.kind === 'plugin' && cmd.plugin === this.name) {
@@ -97,7 +104,7 @@ export class LinearIssuesPlugin extends BasePlugin {
     return e => e.identifier === identifier
   }
 
-  private applyWatch(merged: OrchestratorConfig, local: OrchestratorConfig, identifier: string, channels: string[]): string {
+  private applyWatch(merged: PluginConfig, local: PluginConfig, identifier: string, channels: string[]): string {
     const labelStr = `linear issue ${identifier}`
     const match = this.matchEntry(identifier)
     if (!this.watched(merged).some(match)) {
@@ -113,7 +120,7 @@ export class LinearIssuesPlugin extends BasePlugin {
     return addChannelsToEntry(localEntry, channels, labelStr)
   }
 
-  private applyUnwatch(merged: OrchestratorConfig, local: OrchestratorConfig, identifier: string): string {
+  private applyUnwatch(merged: PluginConfig, local: PluginConfig, identifier: string): string {
     return applyUnwatchEntry<LinearWatchedEntry>(
       this.watched(merged),
       this.pluginConfig<LinearIssuesPluginConfig>(local)?.watched ?? [],
@@ -122,7 +129,7 @@ export class LinearIssuesPlugin extends BasePlugin {
     )
   }
 
-  private formatListSection(merged: OrchestratorConfig): string {
+  private formatListSection(merged: PluginConfig): string {
     const entries = this.watched(merged)
     // Dedup by identifier with channel union — concat-merge can carry the
     // same id from tracked + overlay slices.
@@ -158,7 +165,7 @@ export class LinearIssuesPlugin extends BasePlugin {
 
   // ---- Tick ------------------------------------------------------------
 
-  async runTick(config: OrchestratorConfig, prevState: unknown): Promise<PluginTickResult> {
+  async runTick(config: PluginConfig, prevState: unknown): Promise<PluginTickResult> {
     const project = defaultProject(config)
     const projectChannel = resolveProjectChannel(config)
     const watched = this.watched(config)

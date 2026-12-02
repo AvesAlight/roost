@@ -1,6 +1,6 @@
 // Cross-link resolver: Linear `Issue.attachments` → "owner/repo#N" → Linear
-// identifiers. github-prs uses this to add Linear-issue channels to its event
-// routing when a watched Linear issue has a github attachment for the PR.
+// identifiers. pr-links.ts uses this to route a PR to the channels of the
+// watched Linear issues it's attached to.
 //
 // gitBranchName rejected as a cross-link source:
 //   1. Linear's branch template is per-issue/per-workspace overridable, so
@@ -29,8 +29,8 @@
 // Constructor takes an injectable query function so tests stub at the query
 // seam rather than mocking LinearClient wholesale.
 
-import type { PluginLogger } from '../plugin.js'
-import { parseGithubPrUrl } from './linear/diff.js'
+import type { PluginLogger } from '../../plugin-api.js'
+import { parseGithubPrUrl } from './diff.js'
 
 // Thinner projection of `RawLinearAttachment` from `linear/diff.ts` — the
 // batched attachments query doesn't request `title` so the runtime shape is
@@ -97,7 +97,7 @@ export function makeBatchedAttachmentQuery(client: LinearGraphqlSurface): Attach
 }
 
 // Lowercase cross-link key — see resolve() doc-comment for the rationale.
-// Exported so the github-prs lookup site mirrors the same normalization.
+// Exported so pr-links.ts looks PRs up with the same normalization.
 export function prKey(repo: string, number: number): string {
   return `${repo.toLowerCase()}#${number}`
 }

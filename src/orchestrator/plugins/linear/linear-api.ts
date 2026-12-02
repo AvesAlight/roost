@@ -1,5 +1,7 @@
-import type { PluginLogger } from '../../plugin.js'
-import type { RateLimitInfo } from '../_rate-limit.js'
+import type {
+  PluginLogger,
+  RateLimitInfo,
+} from '../../plugin-api.js'
 
 // Linear's GraphQL endpoint. Personal API keys use header `Authorization: <KEY>`
 // (no `Bearer ` prefix; OAuth bearer tokens do use `Bearer`).
