@@ -17,7 +17,6 @@ export interface WatchedEntry {
 }
 
 export interface OrchestratorConfig extends PluginConfig {
-  agent_logins?: string[]
   irc?: {
     nick?: string
     project_channel?: string
