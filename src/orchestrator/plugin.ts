@@ -128,7 +128,8 @@ export abstract class BasePlugin implements Plugin {
 // ---- Registry --------------------------------------------------------------
 // Plugin modules register a factory keyed on the slice name. orchestrator.ts
 // iterates `config.plugins` and instantiates via `getPluginFactory`. Built-ins
-// register via side-effect import of `registry.ts`.
+// register via side-effect import of `registry.ts`; external ones via
+// plugin_paths.
 
 export type PluginLogger = (msg: string) => void
 
@@ -138,16 +139,34 @@ export const defaultPluginLogger: PluginLogger = (msg) => { process.stderr.write
 
 export type PluginFactory = (defaultChannel: string, log: PluginLogger) => Plugin
 
-interface RegistryEntry { factory: PluginFactory; description?: string }
+interface RegistryEntry { factory: PluginFactory; description?: string; bundled?: boolean }
 const REGISTRY = new Map<string, RegistryEntry>()
+let registrations = 0
 
-// Throws on duplicate — silent overwrite would shadow another plugin's state
-// slice (registry key === state.plugins[name] key).
+// A duplicate name throws, since a silent overwrite would shadow another
+// plugin's state slice (registry key === state.plugins[name] key). One
+// exception: a plugin registered after the bundled set replaces a bundled
+// plugin of the same name, so a project's copy of a bundled plugin runs under
+// the same name, config key and state slice. That replacement is logged.
 export function registerPlugin(name: string, factory: PluginFactory, description?: string): void {
-  if (REGISTRY.has(name)) {
+  const existing = REGISTRY.get(name)
+  if (existing && !existing.bundled) {
     throw new Error(`plugin already registered: ${name}`)
   }
+  if (existing) defaultPluginLogger(`[plugins] ${name}: replacing the bundled plugin with the one from plugin_paths\n`)
   REGISTRY.set(name, { factory, description })
+  registrations++
+}
+
+// Counts every registerPlugin call, replacements included, so a loader can
+// tell a module registered something even when it only replaced.
+export function registrationCount(): number {
+  return registrations
+}
+
+// Called once by registry.ts after the bundled plugins register.
+export function markRegisteredAsBundled(): void {
+  for (const entry of REGISTRY.values()) entry.bundled = true
 }
 
 // Test-only escape hatch — not exported from `plugin-api.ts`.

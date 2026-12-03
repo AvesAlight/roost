@@ -6,7 +6,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { plugin } from 'bun'
 import * as pluginApi from './plugin-api.js'
-import { registeredPluginNames } from './plugin.js'
+import { registrationCount } from './plugin.js'
 
 // `roost/plugin` must resolve to this process's plugin-api, or plugins register
 // into a registry buildPlugins never reads. build.module wins over a
@@ -28,10 +28,10 @@ export async function loadExternalPlugins(stateDir: string, paths: string[] | un
   installRoostPluginSpecifier()
   for (const p of paths) {
     const abs = isAbsolute(p) ? p : resolve(stateDir, p)
-    const before = registeredPluginNames().length
+    const before = registrationCount()
     // pathToFileURL — node treats absolute paths as bare specifiers without it.
     await import(pathToFileURL(abs).href)
-    if (registeredPluginNames().length === before) {
+    if (registrationCount() === before) {
       throw new Error(
         `plugin_paths module registered no plugin: ${abs}. ` +
         `Does it call registerPlugin at top level, and does its \`roost/plugin\` import resolve to $(roost root)?`
