@@ -9,7 +9,7 @@ import { formatMessage } from './format.js'
 import { shouldPush, type OrchestratorEvent } from './diff.js'
 import type { LinkedIssue, PrSnap, PrPluginState } from './types.js'
 import { LinearClient } from '../linear/linear-api.js'
-import { LinearAttachmentResolver, makeBatchedAttachmentQuery, prKey, type AttachmentQuery } from '../linear-link.js'
+import { LinearAttachmentResolver, makeBatchedAttachmentQuery, prKey, type AttachmentQuery } from '../linear/linear-link.js'
 
 interface LinearIssuesSliceShape {
   watched?: Array<{ identifier?: unknown; channels?: unknown }>

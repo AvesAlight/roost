@@ -10,20 +10,30 @@
 // when scoped. Seeding (`prev===null`) and first-observation of a new watch
 // entry both capture without emitting. Removed entries are carried forward so
 // remove-then-readd doesn't replay.
-import type { Command } from '../../dispatcher-dm-handler.js'
-import type { OrchestratorConfig } from '../../config.js'
-import type { ParseResult, PluginTickResult, PluginMessage } from '../../plugin.js'
-import { BasePlugin, defaultPluginLogger, type PluginLogger } from '../../plugin.js'
-import { resolveProjectChannel } from '../../naming.js'
-import { addChannelsToEntry, applyUnwatchEntry, trackedRefusal } from '../_shared.js'
-import { CooldownGate, observeRateLimitFromInfo, type RateLimitStatics } from '../_rate-limit.js'
-import { tryClaimPerLinearTeam, type PerLinearTeamCommand } from '../grammar.js'
+import {
+  addChannelsToEntry,
+  applyUnwatchEntry,
+  BasePlugin,
+  CooldownGate,
+  defaultPluginLogger,
+  observeRateLimitFromInfo,
+  resolveProjectChannel,
+  trackedRefusal,
+  type Command,
+  type ParseResult,
+  type PluginConfig,
+  type PluginLogger,
+  type PluginMessage,
+  type PluginTickResult,
+  type RateLimitStatics,
+} from '../../plugin-api.js'
+import { tryClaimPerLinearTeam, type PerLinearTeamCommand } from './grammar.js'
 import { LinearClient, LinearError, type FetchTeamIssuesResult, type LinearIssueNode } from './linear-api.js'
 
 export interface LinearNewIssuesWatchEntry {
   team: string
   // Optional Linear project name scoping this watch to one project within
-  // `team`. Named `linearProject`, not `project` — `OrchestratorConfig.project`
+  // `team`. Named `linearProject`, not `project` — `PluginConfig.project`
   // already means the roost project/repo elsewhere in this codebase, and a
   // same-named field meaning something unrelated one file over invites drift.
   linearProject?: string
@@ -78,7 +88,7 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     return tryClaimPerLinearTeam('linear-team', line)
   }
 
-  handleCommand(merged: OrchestratorConfig, local: OrchestratorConfig, cmd: Command): string | null {
+  handleCommand(merged: PluginConfig, local: PluginConfig, cmd: Command): string | null {
     if (cmd.kind === 'list') return this.formatListSection(merged)
     if (cmd.kind === 'help') return this.formatHelpSection()
     if (cmd.kind === 'plugin' && cmd.plugin === this.name) {
@@ -89,13 +99,13 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     return null
   }
 
-  private mergedWatched(config: OrchestratorConfig): LinearNewIssuesWatchEntry[] {
+  private mergedWatched(config: PluginConfig): LinearNewIssuesWatchEntry[] {
     return this.pluginConfig<LinearNewIssuesPluginConfig>(config)?.watched ?? []
   }
 
   private applyWatch(
-    merged: OrchestratorConfig,
-    local: OrchestratorConfig,
+    merged: PluginConfig,
+    local: PluginConfig,
     team: string,
     project: string | null,
     channels: string[],
@@ -116,7 +126,7 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     return addChannelsToEntry(localEntry, channels, labelStr)
   }
 
-  private applyUnwatch(merged: OrchestratorConfig, local: OrchestratorConfig, team: string, project: string | null): string {
+  private applyUnwatch(merged: PluginConfig, local: PluginConfig, team: string, project: string | null): string {
     const labelStr = project ? `linear-team ${team} project:"${project}"` : `linear-team ${team}`
     return applyUnwatchEntry<LinearNewIssuesWatchEntry>(
       this.mergedWatched(merged),
@@ -126,7 +136,7 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     )
   }
 
-  private formatListSection(merged: OrchestratorConfig): string {
+  private formatListSection(merged: PluginConfig): string {
     const entries = this.mergedWatched(merged)
     const byKey = new Map<string, { team: string; project: string | null; chans: Set<string> }>()
     const order: string[] = []
@@ -160,7 +170,7 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     ].join('\n')
   }
 
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     const slice = this.pluginConfig<LinearNewIssuesPluginConfig>(config) ?? {}
     const chans = new Set<string>()
     for (const entry of slice.watched ?? []) {
@@ -169,7 +179,7 @@ export class LinearNewIssuesPlugin extends BasePlugin {
     return [...chans]
   }
 
-  async runTick(config: OrchestratorConfig, prevState: unknown): Promise<PluginTickResult> {
+  async runTick(config: PluginConfig, prevState: unknown): Promise<PluginTickResult> {
     const slice = this.pluginConfig<LinearNewIssuesPluginConfig>(config) ?? {}
     const watchEntries = slice.watched ?? []
     if (!watchEntries.length) return { state: prevState ?? { teams: {} }, messages: [], channels: [] }
