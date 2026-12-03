@@ -5,7 +5,9 @@
 // error every tick. It recovers (level → 0) on the first clean tick after the
 // window elapses (half-open trial).
 
-import { WARN_COOLDOWN_MS } from '../_rate-limit.js'
+import {
+  WARN_COOLDOWN_MS,
+} from '../../plugin-api.js'
 
 // Escalating backoff windows, capped at the last. One step per open window.
 // Two schedules keyed on rate-limit kind (see rateLimitKind):

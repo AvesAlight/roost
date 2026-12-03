@@ -1,12 +1,26 @@
-import type { Command } from '../../dispatcher-dm-handler.js'
-import type { OrchestratorConfig, WatchedEntry } from '../../config.js'
-import { assertEntryRepoMode, resolveRepoEntry } from '../../config.js'
-import { channelSlug, defaultProject, issueChannel } from '../../naming.js'
-import { BasePlugin, defaultPluginLogger, type ParseResult, type PluginLogger, type PluginTickResult, type PluginMessage } from '../../plugin.js'
-import { addChannelsToEntry, applyUnwatchEntry, trackedRefusal } from '../_shared.js'
-import { tryClaimPerN, type PerNCommand } from '../grammar.js'
+import {
+  addChannelsToEntry,
+  applyUnwatchEntry,
+  BasePlugin,
+  channelSlug,
+  defaultPluginLogger,
+  defaultProject,
+  issueChannel,
+  observeRateLimitFromInfo,
+  trackedRefusal,
+  tryClaimPerN,
+  WARN_COOLDOWN_MS,
+  type Command,
+  type ParseResult,
+  type PerNCommand,
+  type PluginConfig,
+  type PluginLogger,
+  type PluginMessage,
+  type PluginTickResult,
+  type RateLimitStatics,
+} from '../../plugin-api.js'
+import { assertEntryRepoMode, resolveRepoEntry, type WatchedEntry } from './entries.js'
 import { GhClient, GhError, describeReadFailure, fetchRateLimit, isRateLimitError, rateLimitKind, type RateLimitSnapshot } from './github-api.js'
-import { observeRateLimitFromInfo, WARN_COOLDOWN_MS, type RateLimitStatics } from '../_rate-limit.js'
 import { RateLimitBreaker, READ_FAILURE_THRESHOLD, SECONDARY_BACKOFF_SCHEDULE_MS, BACKOFF_SCHEDULE_MS, formatBackoffNotice, formatReadFailureNote, formatBatchFailureNote, type RateLimitKind } from './backoff.js'
 
 // Per-entry read outcome. `readEntry` never throws the expected gh-error
@@ -57,7 +71,7 @@ export abstract class GhPluginBase extends BasePlugin {
     this.client = client
   }
 
-  protected agentLogins(config: OrchestratorConfig): Set<string> {
+  protected agentLogins(config: PluginConfig): Set<string> {
     return new Set(config.agent_logins ?? [])
   }
 
@@ -76,7 +90,7 @@ export abstract class GhPluginBase extends BasePlugin {
   }
 
   // Silent skip while the breaker is open: preserve state, replay last channels.
-  protected breakerSkipResult(prevState: unknown, config: OrchestratorConfig): PluginTickResult {
+  protected breakerSkipResult(prevState: unknown, config: PluginConfig): PluginTickResult {
     return { state: prevState, messages: [], channels: this.skipChannels(config) }
   }
 
@@ -91,7 +105,7 @@ export abstract class GhPluginBase extends BasePlugin {
     now: number,
     prevState: unknown,
     projectChannel: string,
-    config: OrchestratorConfig,
+    config: PluginConfig,
     kind: RateLimitKind = 'primary',
     retryAfterMs?: number,
   ): PluginTickResult {
@@ -118,7 +132,7 @@ export abstract class GhPluginBase extends BasePlugin {
   // Channel set to replay while a tick can't produce a fresh one (breaker open,
   // or a whole-batch read failure) so a transient blip doesn't PART the watched
   // channels. Last clean tick's set, or the config-static set before any.
-  protected skipChannels(config: OrchestratorConfig): string[] {
+  protected skipChannels(config: PluginConfig): string[] {
     return this._lastChannels.length ? this._lastChannels : this.desiredChannels(config)
   }
 
@@ -285,12 +299,12 @@ export abstract class GhBase extends GhPluginBase {
   // Singular noun in reply lines (e.g. "issue", "pr").
   protected abstract readonly label: string
 
-  protected watched(config: OrchestratorConfig): WatchedEntry[] {
+  protected watched(config: PluginConfig): WatchedEntry[] {
     return this.pluginConfig<GhPluginConfig>(config)?.watched ?? []
   }
 
   // Tracked-only; see `Plugin.assertRepoMode` for rationale.
-  assertRepoMode(base: OrchestratorConfig): void {
+  assertRepoMode(base: PluginConfig): void {
     const topRepo = base.repo
     for (const entry of this.watched(base)) {
       const id = typeof entry.number === 'number' ? `#${entry.number}` : '(unknown)'
@@ -304,7 +318,7 @@ export abstract class GhBase extends GhPluginBase {
   // Per-entry try/catch: a slug-derivation failure on one entry (e.g. an
   // unrepresentable repo basename) must not drop every sibling entry's
   // channel — log and skip just the bad one.
-  protected entryChannels(config: OrchestratorConfig, entries: WatchedEntry[] | undefined): string[] {
+  protected entryChannels(config: PluginConfig, entries: WatchedEntry[] | undefined): string[] {
     if (!entries?.length) return []
     const project = defaultProject(config)
     const chans = new Set<string>()
@@ -329,7 +343,7 @@ export abstract class GhBase extends GhPluginBase {
     return tryClaimPerN(this.target, line)
   }
 
-  handleCommand(merged: OrchestratorConfig, local: OrchestratorConfig, cmd: Command): string | null {
+  handleCommand(merged: PluginConfig, local: PluginConfig, cmd: Command): string | null {
     if (cmd.kind === 'list') return this.formatListSection(merged)
     if (cmd.kind === 'help') return this.formatHelpSection()
     if (cmd.kind === 'plugin' && cmd.plugin === this.name) {
@@ -351,7 +365,7 @@ export abstract class GhBase extends GhPluginBase {
     return e => e.number === number && effectiveRepo(e.repo, defaultRepo) === effective
   }
 
-  private applyWatch(merged: OrchestratorConfig, local: OrchestratorConfig, number: number, repo: string | null, channels: string[]): string {
+  private applyWatch(merged: PluginConfig, local: PluginConfig, number: number, repo: string | null, channels: string[]): string {
     const defaultRepo = merged.repo
     const effective = effectiveRepo(repo ?? undefined, defaultRepo)
     if (effective === null) return this.bareError('watch', number)
@@ -373,7 +387,7 @@ export abstract class GhBase extends GhPluginBase {
     return addChannelsToEntry(localEntry, channels, labelStr)
   }
 
-  private applyUnwatch(merged: OrchestratorConfig, local: OrchestratorConfig, number: number, repo: string | null): string {
+  private applyUnwatch(merged: PluginConfig, local: PluginConfig, number: number, repo: string | null): string {
     const defaultRepo = merged.repo
     const effective = effectiveRepo(repo ?? undefined, defaultRepo)
     if (effective === null) return this.bareError('unwatch', number)
@@ -385,7 +399,7 @@ export abstract class GhBase extends GhPluginBase {
     )
   }
 
-  private formatListSection(merged: OrchestratorConfig): string {
+  private formatListSection(merged: PluginConfig): string {
     // Concat-merged list can carry the same (number, repo) from base + local;
     // dedup by (effective-repo, number) with channel union.
     const defaultRepo = merged.repo

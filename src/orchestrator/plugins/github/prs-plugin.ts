@@ -1,92 +1,44 @@
-import type { OrchestratorConfig } from '../../config.js'
-import { resolveRepoEntry } from '../../config.js'
-import { channelSlug, defaultProject, isMultiRepo, issueChannel, linearIssueChannel, resolveProjectChannel } from '../../naming.js'
-import type { PluginLogger, PluginTickResult, PluginMessage } from '../../plugin.js'
+import {
+  channelSlug,
+  defaultProject,
+  isMultiRepo,
+  issueChannel,
+  lookup,
+  PR_CHANNEL_LINKS,
+  resolveProjectChannel,
+  type PluginConfig,
+  type PluginLogger,
+  type PluginMessage,
+  type PluginTickResult,
+} from '../../plugin-api.js'
+import { resolveRepoEntry } from './entries.js'
 import { GhBase } from './base.js'
 import { snapshotPrFromNode } from './scraper.js'
 import { GhError, isRateLimitError, rateLimitKind, type BatchOutcome, type GhPrNode } from './github-api.js'
 import { formatMessage } from './format.js'
 import { shouldPush, type OrchestratorEvent } from './diff.js'
 import type { LinkedIssue, PrSnap, PrPluginState } from './types.js'
-import { LinearClient } from '../linear/linear-api.js'
-import { LinearAttachmentResolver, makeBatchedAttachmentQuery, prKey, type AttachmentQuery } from '../linear/linear-link.js'
-
-interface LinearIssuesSliceShape {
-  watched?: Array<{ identifier?: unknown; channels?: unknown }>
-}
-
-// Identifier → the channels `config.plugins['linear-issues'].watched` routes
-// that issue to: its declared channels, or its per-issue channel when it
-// declares none. A PR cross-linked to the issue routes to the same place.
-// Trusts the existing linear-issues parser to have validated shape on write;
-// defensive against operator hand-edits via the `typeof` filters.
-function linearWatchChannels(config: OrchestratorConfig, project: string): Map<string, string[]> {
-  const slice = config.plugins?.['linear-issues'] as LinearIssuesSliceShape | undefined
-  const out = new Map<string, Set<string>>()
-  for (const e of slice?.watched ?? []) {
-    if (typeof e?.identifier !== 'string') continue
-    const declared = Array.isArray(e.channels) ? e.channels.filter((c): c is string => typeof c === 'string') : []
-    const chans = out.get(e.identifier) ?? new Set<string>()
-    for (const c of declared.length ? declared : [linearIssueChannel(project, e.identifier)]) chans.add(c)
-    out.set(e.identifier, chans)
-  }
-  return new Map([...out].map(([ident, chans]) => [ident, [...chans]]))
-}
-
 export class GitHubPrsPlugin extends GhBase {
   readonly name = 'github-prs'
   protected readonly target = 'pr'
   protected readonly label = 'pr'
 
-  // Lazy — the resolver pulls `LINEAR_API_KEY` from env via LinearClient.
-  // Deferring construction until a non-empty Linear watch set is observed keeps
-  // dispatcher boot working when no Linear plugin is enabled. Tests inject via
-  // `_setLinearQueryForTest`.
-  private _linearResolver: LinearAttachmentResolver | null = null
+  // Logged once per instance, not per tick.
+  private warnedNoLinks = false
 
-  // Test seam — wires an injected query function in place of the env-built
-  // LinearClient. Used by github plugin tests that exercise cross-link routing
-  // without standing up a real Linear API.
-  _setLinearQueryForTest(query: AttachmentQuery | null): void {
-    this._linearResolver = query ? new LinearAttachmentResolver(query, this.log) : null
-  }
-
-  private getLinearResolver(): LinearAttachmentResolver {
-    if (this._linearResolver) return this._linearResolver
-    const client = LinearClient.fromEnv(this.log)
-    this._linearResolver = new LinearAttachmentResolver(makeBatchedAttachmentQuery(client), this.log)
-    return this._linearResolver
-  }
-
-  desiredChannels(config: OrchestratorConfig): string[] {
+  desiredChannels(config: PluginConfig): string[] {
     const chans = new Set(this.entryChannels(config, this.watched(config)))
-    // Static, config-only — every watched Linear identifier maps to the
-    // channels that github-prs may route events to (its declared channels, or
-    // its own channel when it declares none). linear-issues already joins
-    // these but joining is idempotent; declaring interest keeps the boot-time
-    // channel union accurate.
-    //
-    // The try/catch around defaultProject is deliberate: desiredChannels runs
-    // at boot, where a misconfigured project would orphan every plugin's join
-    // list. linear-issues' own desiredChannels throws on the same misconfig
-    // with a clearer message, so silently degrading here is safe — the real
-    // error still surfaces. runTick (tick-time) calls defaultProject bare
-    // because by then the config has been validated by at least one boot pass.
-    const project = (() => {
-      try { return defaultProject(config) } catch { return null }
-    })()
-    if (project) {
-      for (const linearChans of linearWatchChannels(config, project).values()) {
-        for (const c of linearChans) chans.add(c)
-      }
-    }
+    // Static, config-only: every channel a cross-linked PR may route to. The
+    // provider already joins these, but joining is idempotent and declaring
+    // interest keeps the boot-time channel union accurate.
+    for (const c of lookup(PR_CHANNEL_LINKS)?.watchChannels(config) ?? []) chans.add(c)
     return [...chans]
   }
 
   // Routable = same-repo in single-mode, everything in multi-mode. Dropped =
   // foreign-repo in single-mode. One partition per scrape, threaded everywhere.
   private static partitionLinked(
-    config: OrchestratorConfig,
+    config: PluginConfig,
     prRepo: string,
     linked: LinkedIssue[],
   ): { routable: LinkedIssue[]; dropped: LinkedIssue[] } {
@@ -109,7 +61,7 @@ export class GitHubPrsPlugin extends GhBase {
   // Per-linked-issue try/catch: one closed issue whose repo's slug fails to
   // derive must not drop routing for every other linked issue on the same PR.
   private static prEventChannels(
-    config: OrchestratorConfig,
+    config: PluginConfig,
     project: string,
     event: OrchestratorEvent,
     projectChannel: string,
@@ -139,7 +91,7 @@ export class GitHubPrsPlugin extends GhBase {
   // one bad repo among several linked issues must not drop the rest.
   private static addRoutableChannels(
     channels: Set<string>,
-    config: OrchestratorConfig,
+    config: PluginConfig,
     project: string,
     routable: LinkedIssue[],
     log: PluginLogger,
@@ -169,16 +121,25 @@ export class GitHubPrsPlugin extends GhBase {
     }
   }
 
-  // Best-effort cross-link lookup. A Linear API failure (auth, rate-limit,
-  // network) returns an empty map rather than aborting the github tick —
-  // github routing degrades to today's behavior, with a stderr log.
-  private async resolveLinearCrossLinks(identifiers: string[]): Promise<Map<string, string[]>> {
+  // Best-effort cross-link lookup through whichever plugin provides
+  // PR_CHANNEL_LINKS (linear, when bundled). A failure (auth, rate-limit,
+  // network) routes nothing extra rather than aborting the github tick, with
+  // a stderr log.
+  private async resolvePrLinks(config: PluginConfig): Promise<(repo: string, number: number) => string[]> {
+    const links = lookup(PR_CHANNEL_LINKS)
+    if (!links) {
+      if (config.plugins?.['linear-issues'] && !this.warnedNoLinks) {
+        this.warnedNoLinks = true
+        this.log(`[github-prs] linear-issues is configured but nothing provides ${PR_CHANNEL_LINKS}; PRs won't route to Linear issue channels\n`)
+      }
+      return () => []
+    }
     try {
-      return await this.getLinearResolver().resolve(identifiers)
+      return await links.resolve(config, this.log)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      this.log(`[github-prs] linear cross-link lookup failed (${identifiers.length} ids): ${msg}\n`)
-      return new Map()
+      this.log(`[github-prs] PR cross-link lookup failed: ${msg}\n`)
+      return () => []
     }
   }
 
@@ -198,7 +159,7 @@ export class GitHubPrsPlugin extends GhBase {
   }
 
   async runTick(
-    config: OrchestratorConfig,
+    config: PluginConfig,
     prevState: unknown
   ): Promise<PluginTickResult> {
     const project = defaultProject(config)
@@ -250,14 +211,9 @@ export class GitHubPrsPlugin extends GhBase {
     this.breakerReset(now)
     this.clearBatchFailure()
 
-    // Cross-link lookup: one batched Linear query per tick, gated on a
-    // non-empty linear-issues watch set. Empty-watched is the load-bearing
-    // fast-path — no resolver constructed, no API call, no env-read.
-    const linearWatches = linearWatchChannels(config, project)
-    const linearIds = [...linearWatches.keys()]
-    const linkMap: Map<string, string[]> = linearIds.length
-      ? await this.resolveLinearCrossLinks(linearIds)
-      : new Map()
+    // Cross-link lookup: one resolve per tick. The provider owns the
+    // empty-watch fast path, so no watches means no API call.
+    const linkedChannels = await this.resolvePrLinks(config)
 
     const curState: PrPluginState = { prs: {} }
     const messages: PluginMessage[] = []
@@ -283,9 +239,7 @@ export class GitHubPrsPlugin extends GhBase {
           if (!entryChannels.length) {
             const { routable } = GitHubPrsPlugin.partitionLinked(config, prevPr.repo, prevPr.linked_issues ?? [])
             GitHubPrsPlugin.addRoutableChannels(channels, config, project, routable, this.log)
-            for (const ident of linkMap.get(prKey(prevPr.repo, prevPr.number)) ?? []) {
-              for (const c of linearWatches.get(ident) ?? [linearIssueChannel(project, ident)]) channels.add(c)
-            }
+            for (const c of linkedChannels(prevPr.repo, prevPr.number)) channels.add(c)
           }
         }
         continue
@@ -296,14 +250,9 @@ export class GitHubPrsPlugin extends GhBase {
       curState.prs[key] = snap
       const { routable, dropped } = GitHubPrsPlugin.partitionLinked(config, snap.repo, snap.linked_issues ?? [])
       if (!entryChannels.length) GitHubPrsPlugin.addRoutableChannels(channels, config, project, routable, this.log)
-      // Linear cross-link channels for this PR. A PR can be attached to
-      // multiple Linear issues — all matched identifiers route. Key
-      // normalization (via prKey) guards against casing drift between
-      // gh CLI output and Linear's webhook-attachment URL.
-      const linearMatches = linkMap.get(prKey(snap.repo, snap.number)) ?? []
-      // Linear can spell an identifier differently than the watch config; an
-      // unmatched one keeps the per-issue channel.
-      const linearChannels = linearMatches.flatMap(ident => linearWatches.get(ident) ?? [linearIssueChannel(project, ident)])
+      // Cross-link channels for this PR. A PR can be attached to several
+      // Linear issues; all of them route.
+      const linearChannels = linkedChannels(snap.repo, snap.number)
       if (!entryChannels.length) for (const ch of linearChannels) channels.add(ch)
       // Cross-repo drop warning debounced per head_oid (force-push re-triggers).
       const prevWarnedOid = prev?.prs[key]?.warned_drops_for_oid ?? null
