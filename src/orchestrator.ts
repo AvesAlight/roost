@@ -250,7 +250,7 @@ async function runDaemon(stateDir: string): Promise<void> {
 
   const bootOrder = withFirst(projectChannel, initialChannels)
   const client = newIrcClient(nick, bootOrder)
-  await connectAndWait(client, { host: server, port, nick, autoReconnect: true, autoReconnectMaxRetries: 30 }, bootOrder)
+  await connectAndWait(client, { host: server, port, nick, autoReconnect: true }, bootOrder)
   log('orchestrator[daemon]: connected\n')
 
   const trySay = (ch: string, text: string) => {

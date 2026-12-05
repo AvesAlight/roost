@@ -133,6 +133,22 @@ interface PendingJoinReplay {
   resolve: () => void
 }
 
+export interface BackoffOpts {
+  baseMs: number
+  maxMs: number
+  jitterMinMs?: number
+  jitterMaxMs?: number
+}
+
+// Delay before retry number `attempt` (from 0): doubles from baseMs up to maxMs, then
+// adds jitter.
+export function backoffMs(attempt: number, opts: BackoffOpts, random: () => number = Math.random): number {
+  const min = opts.jitterMinMs ?? 0
+  const span = Math.max((opts.jitterMaxMs ?? min) - min, 0)
+  const jitter = min + Math.floor(random() * span)
+  return Math.min(opts.baseMs * 2 ** attempt, opts.maxMs) + jitter
+}
+
 export class RoostIrcClientImpl implements RoostIrcClient {
   private readonly nick: string
   private readonly nickMentionRegex: RegExp
@@ -146,6 +162,8 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   private readonly pendingJoinReplayMs: number
   private readonly nickRetryLimit: number
   private readonly nickRetryBaseMs: number
+  private readonly reconnectBackoff: BackoffOpts
+  private readonly reconnectStableMs: number
 
   private readonly irc: IrcFrameworkClient
 
@@ -155,6 +173,11 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   private nickRetryTimer: ReturnType<typeof setTimeout> | null = null
   // Set while we close the socket ourselves to retry a 433, so the close isn't announced as a drop.
   private closingForNickRetry = false
+  private reconnectAttempts = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private readySince: number | null = null
+  private outageAnnounced = false
+  private quitting = false
   private failureReason: string | null = null
   private hasRegistered = false
   private chathistoryCapActive = false
@@ -195,7 +218,9 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   // Joins waiting on the reply to our explicit TOPIC query (servers don't send 331
   // unprompted at JOIN), with the timer that gives up and resolves anyway.
   private readonly topicQueryTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  private pendingRejoinChannels: string[] = []
+  // Channels to join again after a reconnect. An entry stays until its self-JOIN
+  // arrives, so a drop in the middle of rejoining loses nothing.
+  private readonly pendingRejoinChannels = new Set<string>()
 
   private readonly messageHandlers: Array<(msg: IrcMessage, meta: MessageMeta) => void> = []
   private readonly membershipHandlers: Array<(kind: 'join' | 'leave' | 'nick', nick: string, channel: string, extras: MembershipExtras) => void> = []
@@ -215,6 +240,13 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     this.pendingJoinReplayMs = config.pendingJoinReplayMs ?? 500
     this.nickRetryLimit = config.nickRetryLimit ?? 12
     this.nickRetryBaseMs = config.nickRetryBaseMs ?? 1000
+    this.reconnectBackoff = {
+      baseMs: config.reconnectBaseMs ?? 1000,
+      maxMs: config.reconnectMaxMs ?? 300_000,
+      jitterMinMs: config.reconnectJitterMinMs ?? 1000,
+      jitterMaxMs: config.reconnectJitterMaxMs ?? 6000,
+    }
+    this.reconnectStableMs = config.reconnectStableMs ?? 5000
     this.irc = new IRC.Client()
     this.registerHandlers()
     this.installNestedMultilineBatchIntake()
@@ -224,6 +256,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
 
   connect(opts: ConnectOpts): void {
     this.connectOpts = opts
+    this.quitting = false
     // See CAP_CHATHISTORY comment — we DON'T negotiate the chathistory cap on purpose.
     // Detection runs against the server's CAP LS advertisement list (network.cap.available).
     this.irc.requestCap(['draft/multiline', 'labeled-response', 'server-time'])
@@ -233,8 +266,9 @@ export class RoostIrcClientImpl implements RoostIrcClient {
       nick: opts.nick,
       username: opts.username ?? opts.nick,
       gecos: opts.gecos ?? opts.nick,
-      auto_reconnect: opts.autoReconnect ?? false,
-      auto_reconnect_max_retries: opts.autoReconnectMaxRetries,
+      // We reconnect ourselves (armReconnect). The framework stops for good after a
+      // drop soon after registering, or a socket closed before registration.
+      auto_reconnect: false,
     })
   }
 
@@ -402,8 +436,11 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   clearDedupeCache(): void { this.seenFingerprints.clear() }
 
   quit(): void {
+    this.quitting = true
     if (this.nickRetryTimer) clearTimeout(this.nickRetryTimer)
     this.nickRetryTimer = null
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
     this.irc.quit()
   }
 
@@ -551,8 +588,6 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     // declaration for why these are exposed despite being noisy.
     this.irc.on('ping', (e: { message?: string }) => this.emitSystem('ping', `PING received${e?.message ? ' ' + e.message : ''}, PONG sent`))
     this.irc.on('pong', (e: { message?: string }) => this.emitSystem('pong', `PONG received${e?.message ? ' ' + e.message : ''}`))
-    this.irc.on('reconnecting', (e: { attempt?: number; max_retries?: number; wait?: number }) =>
-      this.emitSystem('reconnecting', `reconnect attempt ${e?.attempt ?? '?'}/${e?.max_retries ?? '?'} in ${e?.wait ?? '?'}ms`))
     this.irc.on('cap ls', (e: { capabilities?: Record<string, string | boolean> }) => {
       const names = e?.capabilities ? Object.keys(e.capabilities).sort().join(',') : ''
       this.emitSystem('cap-ls', `CAP LS: ${names || '(empty)'}`)
@@ -613,7 +648,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   }
 
   private armNickRetry(nick: string): void {
-    const waitMs = Math.min(this.nickRetryBaseMs * 2 ** this.nickRetries, 30_000)
+    const waitMs = backoffMs(this.nickRetries, { baseMs: this.nickRetryBaseMs, maxMs: 30_000 })
     this.nickRetries++
     this.emitSystem('registration-retry',
       `nick '${nick}' in use, retry ${this.nickRetries}/${this.nickRetryLimit} in ${waitMs}ms`)
@@ -622,6 +657,21 @@ export class RoostIrcClientImpl implements RoostIrcClient {
       // The close that precedes this normally already cleared it; don't let a missed one
       // swallow the next real disconnect.
       this.closingForNickRetry = false
+      this.irc.connection.connect()
+    }, waitMs)
+  }
+
+  // Schedules the next connection attempt after a drop. There is no attempt limit:
+  // only quit() or a rejected registration ends it.
+  private armReconnect(): void {
+    if (!this.connectOpts?.autoReconnect || this.quitting) return
+    if (!this.hasRegistered || this.failureReason !== null) return
+    if (this.reconnectTimer || this.nickRetryTimer) return
+    const waitMs = backoffMs(this.reconnectAttempts, this.reconnectBackoff)
+    this.reconnectAttempts++
+    this.emitSystem('reconnecting', `reconnect attempt ${this.reconnectAttempts} in ${waitMs}ms`)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       this.irc.connection.connect()
     }, waitMs)
   }
@@ -729,6 +779,9 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     this.log('registered with the IRC server')
     this.nickRetries = 0
     this.failureReason = null
+    // The server took us back, so the next drop is a new outage, even if a missing
+    // cap stops us short of ready.
+    this.outageAnnounced = false
     if (!this.parseMultilineCap()) return
     const enabled: string[] = this.irc.network?.cap?.enabled ?? []
     if (!enabled.includes('server-time')) {
@@ -737,6 +790,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
       return
     }
     this.ircReady = true
+    this.readySince = Date.now()
     this.logChathistoryCap()
     if (this.hasRegistered) {
       this.handleReconnect()
@@ -745,6 +799,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     this.hasRegistered = true
     this.emitSystem('registered', { nick: this.nick })
     for (const ch of this.autoJoin) {
+      this.pendingRejoinChannels.add(ch.toLowerCase())
       this.irc.join(ch)
       this.log(`auto-joining ${ch}`)
     }
@@ -791,8 +846,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
   }
 
   private handleReconnect(): void {
-    const snapshot = this.pendingRejoinChannels
-    this.pendingRejoinChannels = []
+    const snapshot = [...this.pendingRejoinChannels].sort()
     const content = snapshot.length > 0
       ? `[roost] reconnected to IRC — rejoining: ${snapshot.join(', ')}`
       : '[roost] reconnected to IRC'
@@ -807,6 +861,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     const channel = event.channel.toLowerCase()
     if (event.nick === this.nick) {
       this.log(`joined ${channel}`)
+      this.pendingRejoinChannels.delete(channel)
       this.channelUsers.set(channel, new Set([this.nick]))
       this.markPendingJoinReplay(channel)
       // Defer resolution until handleUserlist fires with the complete NAMES list.
@@ -833,6 +888,8 @@ export class RoostIrcClientImpl implements RoostIrcClient {
 
   private handleJoinRejected(rawChannel: string, reason: string): void {
     const channel = rawChannel.toLowerCase()
+    // A channel the server refuses isn't asked for again on the next reconnect.
+    this.pendingRejoinChannels.delete(channel)
     // These numerics also answer PART, MODE, etc. Only a pending join makes
     // this a join rejection. A duplicate JOIN's second reply finds none, too.
     const list = this.joinResolvers.get(channel)
@@ -904,6 +961,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
         for (const r of list) r(true)
         this.partResolvers.delete(channel)
       }
+      this.pendingRejoinChannels.delete(channel)
       this.channelUsers.delete(channel)
       this.topics.delete(channel)
       this.unread.delete(channel)
@@ -919,6 +977,7 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     const channel = event.channel.toLowerCase()
     const victim = event.kicked
     if (victim === this.nick) {
+      this.pendingRejoinChannels.delete(channel)
       this.channelUsers.delete(channel)
       this.topics.delete(channel)
       this.unread.delete(channel)
@@ -1130,10 +1189,8 @@ export class RoostIrcClientImpl implements RoostIrcClient {
 
   private handleSocketClose(): void {
     this.log('socket closed')
-    if (this.channelUsers.size > 0) {
-      this.pendingRejoinChannels = [...this.channelUsers.keys()].sort()
-      this.channelUsers.clear()
-    }
+    for (const channel of this.channelUsers.keys()) this.pendingRejoinChannels.add(channel)
+    this.channelUsers.clear()
     this.topics.clear()
     for (const t of this.topicQueryTimers.values()) clearTimeout(t)
     this.topicQueryTimers.clear()
@@ -1156,6 +1213,10 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     this.pendingJoinReplays.clear()
     this.chathistoryCapActive = false
     this.ircReady = false
+    // A session that lasted starts the backoff over; one dropped right away doesn't,
+    // so a flapping server isn't hammered.
+    if (this.readySince !== null && Date.now() - this.readySince > this.reconnectStableMs) this.reconnectAttempts = 0
+    this.readySince = null
     if (this.closingForNickRetry) {
       // Our own close to retry a 433; the registration-retry event already said so.
       this.closingForNickRetry = false
@@ -1163,12 +1224,23 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     }
     if (this.nickRetries > 0 && !this.nickRetryTimer && this.failureReason === null) {
       // A retry's connect died before any 433 (server down again), so nothing else
-      // will re-arm it. Keep going on the same limit, or give up with the reason.
-      if (this.canRetryNick()) this.armNickRetry(this.nick)
-      else this.failRegistration(433, this.nick)
-      return
+      // will re-arm it. Keep going on the same limit.
+      if (this.canRetryNick()) {
+        this.armNickRetry(this.nick)
+        return
+      }
+      // Out of retries. A client that never registered gives up with the reason. One
+      // that had is facing an unreachable server, so it goes back to reconnecting.
+      if (!this.hasRegistered) {
+        this.failRegistration(433, this.nick)
+        return
+      }
+      this.nickRetries = 0
     }
-    this.emitSystem('disconnected', '[roost] disconnected from IRC')
+    // Once per outage: every failed attempt closes a socket too.
+    if (!this.outageAnnounced) this.emitSystem('disconnected', '[roost] disconnected from IRC')
+    this.outageAnnounced = this.hasRegistered
+    this.armReconnect()
   }
 
   private handleSocketError(err: Error): void {

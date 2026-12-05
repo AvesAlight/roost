@@ -73,13 +73,9 @@ describe.if(isErgoAvailable())('permbot IRC drop mid-session', () => {
         username: 'permbot-recon',
         gecos: 'permbot',
         autoReconnect: true,
-        autoReconnectMaxRetries: 10,
       })
 
       await waitFor(() => events.find(e => e.kind === 'registered'), 5000, 'permbot did not register within 5s')
-
-      // irc-framework only schedules auto_reconnect if registered_ms_ago > 5000.
-      await new Promise<void>(res => setTimeout(res, 6000))
 
       // Drop and bring back the server.
       const eventsAtKill = events.length

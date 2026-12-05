@@ -34,7 +34,6 @@ declare module 'irc-framework' {
       username?: string
       gecos?: string
       auto_reconnect?: boolean
-      auto_reconnect_max_retries?: number
       enable_echomessage?: boolean
     }): void
     join(channel: string): void

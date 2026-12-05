@@ -2,6 +2,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterAll } from 'bun:test'
 import { RoostIrcClientImpl } from '../../src/irc-client-impl.js'
 import { createMcpServer } from '../../src/irc-server.js'
+import type { ClientConfig } from '../../src/irc-client.js'
 import type { ErgoContext } from './ergo.js'
 import { wireMcpClient, pollUntilIrcReady, type McpHandle, type ChannelNotification } from './mcp-core.js'
 
@@ -10,6 +11,7 @@ export type { ChannelNotification }
 export interface McpInProcessContext extends McpHandle {
   waiterCount: () => number
   emitUnreadSummary: () => Promise<void>
+  ircClient: RoostIrcClientImpl
 }
 
 export interface StartMcpInProcessOptions {
@@ -19,6 +21,9 @@ export interface StartMcpInProcessOptions {
   chathistoryDisabled?: boolean
   chathistoryQueryTimeoutMs?: number
   pendingJoinReplayMs?: number
+  autoReconnect?: boolean
+  /** Overrides for the reconnect backoff, so a test can run many attempts quickly. */
+  backoff?: Partial<ClientConfig>
 }
 
 let instanceCounter = 0
@@ -41,6 +46,7 @@ export async function startMcpInProcess(
     chathistoryDisabled: options?.chathistoryDisabled,
     chathistoryQueryTimeoutMs: options?.chathistoryQueryTimeoutMs,
     pendingJoinReplayMs: options?.pendingJoinReplayMs,
+    ...options?.backoff,
   }
 
   const ircClient = new RoostIrcClientImpl(clientConfig)
@@ -55,7 +61,7 @@ export async function startMcpInProcess(
     host: ergo.host,
     port: ergo.port,
     nick: clientNick,
-    autoReconnect: false,
+    autoReconnect: options?.autoReconnect ?? false,
   })
 
   await pollUntilIrcReady(handle)
@@ -65,5 +71,5 @@ export async function startMcpInProcess(
     await handle.client.close()
   })
 
-  return { ...handle, emitUnreadSummary }
+  return { ...handle, emitUnreadSummary, ircClient }
 }

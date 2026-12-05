@@ -22,7 +22,7 @@ describe('channelUsers cache cleared on disconnect', () => {
 
     client.handleSocketClose()
 
-    expect(client.pendingRejoinChannels).toEqual(['#alpha', '#beta'])
+    expect([...client.pendingRejoinChannels]).toEqual(['#alpha', '#beta'])
   })
 
   it('second socket close (failed reconnect) does not wipe pending list', () => {
@@ -30,14 +30,14 @@ describe('channelUsers cache cleared on disconnect', () => {
     client.channelUsers.set('#keep', new Set(['test-bot']))
 
     client.handleSocketClose()
-    expect(client.pendingRejoinChannels).toEqual(['#keep'])
+    expect([...client.pendingRejoinChannels]).toEqual(['#keep'])
 
     // Second close — channelUsers is already empty; pending list must survive
     client.handleSocketClose()
-    expect(client.pendingRejoinChannels).toEqual(['#keep'])
+    expect([...client.pendingRejoinChannels]).toEqual(['#keep'])
   })
 
-  it('handleReconnect consumes pendingRejoinChannels and clears it', () => {
+  it('a rejoining channel stays pending until its self-JOIN arrives', () => {
     const client = makeClient()
     client.channelUsers.set('#ch', new Set(['test-bot']))
     client.handleSocketClose()
@@ -45,8 +45,26 @@ describe('channelUsers cache cleared on disconnect', () => {
     // Simulate reconnect (normally called from handleRegistered on second connect)
     client.hasRegistered = true
     client.handleReconnect()
+    expect([...client.pendingRejoinChannels]).toEqual(['#ch'])
 
-    expect(client.pendingRejoinChannels).toEqual([])
+    client.handleJoin({ channel: '#ch', nick: 'test-bot' })
+    expect([...client.pendingRejoinChannels]).toEqual([])
+  })
+})
+
+describe('outage announcement', () => {
+  it('a drop after a reconnect that stopped short of ready is announced', () => {
+    const client = makeClient()
+    const kinds: string[] = []
+    client.on('system', (kind: string) => kinds.push(kind))
+    client.hasRegistered = true
+
+    client.handleSocketClose()
+    client.irc.network = { cap: { enabled: ['draft/multiline'], available: new Map() } }
+    client.handleRegistered()
+    client.handleSocketClose()
+
+    expect(kinds).toEqual(['disconnected', 'cap-missing', 'disconnected'])
   })
 })
 
