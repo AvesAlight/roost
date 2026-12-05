@@ -661,11 +661,11 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     }, waitMs)
   }
 
-  // Schedules the next connection attempt after a drop. There is no attempt limit:
-  // only quit() or a rejected registration ends it.
+  // Schedules the next connection attempt after a drop or a failed connect, including
+  // the first. There is no attempt limit: only quit() or a rejected registration ends it.
   private armReconnect(): void {
     if (!this.connectOpts?.autoReconnect || this.quitting) return
-    if (!this.hasRegistered || this.failureReason !== null) return
+    if (this.failureReason !== null) return
     if (this.reconnectTimer || this.nickRetryTimer) return
     const waitMs = backoffMs(this.reconnectAttempts, this.reconnectBackoff)
     this.reconnectAttempts++
@@ -1229,17 +1229,13 @@ export class RoostIrcClientImpl implements RoostIrcClient {
         this.armNickRetry(this.nick)
         return
       }
-      // Out of retries. A client that never registered gives up with the reason. One
-      // that had is facing an unreachable server, so it goes back to reconnecting.
-      if (!this.hasRegistered) {
-        this.failRegistration(433, this.nick)
-        return
-      }
+      // Out of retries, but this attempt drew no 433: the server is unreachable, so go
+      // back to reconnecting. A nick still held when it answers gets a fresh round.
       this.nickRetries = 0
     }
     // Once per outage: every failed attempt closes a socket too.
     if (!this.outageAnnounced) this.emitSystem('disconnected', '[roost] disconnected from IRC')
-    this.outageAnnounced = this.hasRegistered
+    this.outageAnnounced = true
     this.armReconnect()
   }
 
