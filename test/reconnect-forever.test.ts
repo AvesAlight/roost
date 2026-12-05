@@ -9,8 +9,8 @@ import { eventPredicate, messagePredicate } from './helpers/mcp-core.js'
 import { sleep } from './helpers/tool.js'
 
 const FAST = { reconnectBaseMs: 5, reconnectMaxMs: 20, reconnectJitterMinMs: 0, reconnectJitterMaxMs: 5 }
-// The highest retry limit any connection used to have.
-const OLD_LIMIT = 30
+// More attempts than any fixed retry budget we'd plausibly set.
+const MANY_ATTEMPTS = 35
 
 const { RoostIrcClientImpl } = impl
 type Client = impl.RoostIrcClientImpl
@@ -20,6 +20,12 @@ function config(nick: string, extra: Partial<ClientConfig> = {}): ClientConfig {
 }
 
 type Events = Array<{ kind: SystemKind; content: SystemContent }>
+
+// Cuts the client's socket from its side, as a network drop would.
+function cut(client: Client): void {
+  ;(client as unknown as { irc: { connection: { end(data: null, hadError: boolean): void } } })
+    .irc.connection.end(null, true)
+}
 
 function start(ergo: ErgoContext, cfg: ClientConfig): { client: Client; events: Events } {
   const client = new RoostIrcClientImpl(cfg)
@@ -48,22 +54,24 @@ describe('backoffMs', () => {
     expect(impl.backoffMs(20, opts, () => 0.9999)).toBe(305_999)
   })
 
-  it('adds no jitter when none is asked for', () => {
-    expect(impl.backoffMs(3, { baseMs: 1000, maxMs: 30_000 })).toBe(8000)
+  it('never takes jitter below the minimum', () => {
+    expect(impl.backoffMs(0, { ...opts, jitterMaxMs: 0 }, () => 0.5)).toBe(2000)
   })
 })
 
 describe.if(isErgoAvailable())('reconnect without limit', () => {
-  it('agent rejoins after an outage longer than the old retry limit', async () => {
+  it('agent rejoins after an outage of many attempts, announced once', async () => {
     const ergo = (await startErgoDedicated())!
     try {
       const mcp = await startMcpInProcess(ergo, 'rf-agent', { autoReconnect: true, backoff: FAST })
       await mcp.client.callTool({ name: 'channel_join', arguments: { channel: '#rf-agent' } })
 
+      // The worker isn't notified of attempts, so count them at the client.
+      const events: Events = []
+      mcp.ircClient.on('system', (kind, content) => { events.push({ kind, content }) })
+
       await ergo.kill()
-      // The worker doesn't get 'reconnecting' as a notification, so count wall time:
-      // at 20-25ms a try this is well over the old limit.
-      await sleep(OLD_LIMIT * 25 * 3)
+      await until(() => count(events, 'reconnecting') > MANY_ATTEMPTS, 'many attempts')
       expect(mcp.notifications.filter(n => n.meta.event === 'disconnected').length).toBe(1)
       await ergo.restart()
 
@@ -78,22 +86,6 @@ describe.if(isErgoAvailable())('reconnect without limit', () => {
     }
   }, 40_000)
 
-  it('keeps trying past the old limit and announces the outage once', async () => {
-    const ergo = (await startErgoDedicated())!
-    const { client, events } = start(ergo, config('rf-count', { autoJoin: ['#rf-count'] }))
-    try {
-      await until(() => client.isJoined('#rf-count'), 'first join')
-      await ergo.kill()
-      await until(() => count(events, 'reconnecting') > OLD_LIMIT + 5, 'attempts past the old limit')
-      await ergo.restart()
-      await until(() => client.isJoined('#rf-count'), 'rejoin')
-      expect(count(events, 'disconnected')).toBe(1)
-    } finally {
-      client.quit()
-      await ergo.cleanup()
-    }
-  }, 40_000)
-
   it('survives drops right after registering, keeping its channels', async () => {
     const ergo = (await startErgoDedicated())!
     const { client, events } = start(ergo, config('rf-flap', { autoJoin: ['#rf-flap'] }))
@@ -103,8 +95,7 @@ describe.if(isErgoAvailable())('reconnect without limit', () => {
     client.on('system', kind => {
       if ((kind === 'registered' || kind === 'reconnected') && drops < 2) {
         drops++
-        ;(client as unknown as { irc: { connection: { end(data: null, hadError: boolean): void } } })
-          .irc.connection.end(null, true)
+        cut(client)
       }
     })
     try {
@@ -117,11 +108,29 @@ describe.if(isErgoAvailable())('reconnect without limit', () => {
     }
   }, 30_000)
 
+  it('does not ask again for a channel the server refused', async () => {
+    const ergo = (await startErgoDedicated({ maxChannelsPerClient: 1 }))!
+    const { client, events } = start(ergo, config('rf-refused', { autoJoin: ['#rf-kept', '#rf-refused'] }))
+    try {
+      await until(() => client.isJoined('#rf-kept'), 'join')
+      // The refusal follows the accepted JOIN on the wire.
+      await sleep(200)
+      cut(client)
+      await until(() => count(events, 'reconnected') === 1, 'reconnect')
+      expect(events.find(e => e.kind === 'reconnected')?.content).toEndWith('rejoining: #rf-kept')
+    } finally {
+      client.quit()
+      await ergo.cleanup()
+    }
+  }, 30_000)
+
   it('keeps trying when the port closes the socket before registration', async () => {
     const ergo = (await startErgoDedicated())!
     const { client, events } = start(ergo, config('rf-prereg'))
     let hits = 0
-    const rude = net.createServer(socket => { hits++; socket.destroy() })
+    // Close on the client's first bytes. Bun can miss a close that races the connect,
+    // and then only the socket's idle timeout, minutes later, moves things along.
+    const rude = net.createServer(socket => { hits++; socket.once('data', () => socket.destroy()) })
     try {
       await until(() => client.isReady(), 'registration')
       await ergo.kill()
@@ -150,11 +159,19 @@ describe.if(isErgoAvailable())('reconnect without limit', () => {
       await until(() => count(events, 'reconnected') === nth, `reconnect ${nth}`)
       return first
     }
+    // Cut the first reconnected session at once, before it counts as lasting.
+    let cutAt: number | null = null
+    client.on('system', kind => {
+      if (kind !== 'reconnected' || cutAt !== null) return
+      cutAt = attempts().length
+      cut(client)
+    })
     try {
       await until(() => client.isReady(), 'registration')
       await sleep(1200)
       expect(await dropAndReturn(1)).toStartWith('reconnect attempt 1 ')
-      expect(await dropAndReturn(2)).not.toStartWith('reconnect attempt 1 ')
+      await until(() => count(events, 'reconnected') === 2 && client.isReady(), 'reconnect after the cut')
+      expect(attempts()[cutAt!]).not.toStartWith('reconnect attempt 1 ')
       await sleep(1200)
       expect(await dropAndReturn(3)).toStartWith('reconnect attempt 1 ')
     } finally {

@@ -11,6 +11,7 @@ export type { ChannelNotification }
 export interface McpInProcessContext extends McpHandle {
   waiterCount: () => number
   emitUnreadSummary: () => Promise<void>
+  ircClient: RoostIrcClientImpl
 }
 
 export interface StartMcpInProcessOptions {
@@ -70,5 +71,5 @@ export async function startMcpInProcess(
     await handle.client.close()
   })
 
-  return { ...handle, emitUnreadSummary }
+  return { ...handle, emitUnreadSummary, ircClient }
 }

@@ -52,6 +52,22 @@ describe('channelUsers cache cleared on disconnect', () => {
   })
 })
 
+describe('outage announcement', () => {
+  it('a drop after a reconnect that stopped short of ready is announced', () => {
+    const client = makeClient()
+    const kinds: string[] = []
+    client.on('system', (kind: string) => kinds.push(kind))
+    client.hasRegistered = true
+
+    client.handleSocketClose()
+    client.irc.network = { cap: { enabled: ['draft/multiline'], available: new Map() } }
+    client.handleRegistered()
+    client.handleSocketClose()
+
+    expect(kinds).toEqual(['disconnected', 'cap-missing', 'disconnected'])
+  })
+})
+
 describe('cap-missing system event on registration', () => {
   it('emits cap-missing when server-time is absent', () => {
     const client = makeClient()

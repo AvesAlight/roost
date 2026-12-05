@@ -144,7 +144,8 @@ export interface BackoffOpts {
 // adds jitter.
 export function backoffMs(attempt: number, opts: BackoffOpts, random: () => number = Math.random): number {
   const min = opts.jitterMinMs ?? 0
-  const jitter = min + Math.floor(random() * ((opts.jitterMaxMs ?? min) - min))
+  const span = Math.max((opts.jitterMaxMs ?? min) - min, 0)
+  const jitter = min + Math.floor(random() * span)
   return Math.min(opts.baseMs * 2 ** attempt, opts.maxMs) + jitter
 }
 
@@ -778,6 +779,9 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     this.log('registered with the IRC server')
     this.nickRetries = 0
     this.failureReason = null
+    // The server took us back, so the next drop is a new outage, even if a missing
+    // cap stops us short of ready.
+    this.outageAnnounced = false
     if (!this.parseMultilineCap()) return
     const enabled: string[] = this.irc.network?.cap?.enabled ?? []
     if (!enabled.includes('server-time')) {
@@ -787,7 +791,6 @@ export class RoostIrcClientImpl implements RoostIrcClient {
     }
     this.ircReady = true
     this.readySince = Date.now()
-    this.outageAnnounced = false
     this.logChathistoryCap()
     if (this.hasRegistered) {
       this.handleReconnect()
@@ -885,6 +888,8 @@ export class RoostIrcClientImpl implements RoostIrcClient {
 
   private handleJoinRejected(rawChannel: string, reason: string): void {
     const channel = rawChannel.toLowerCase()
+    // A channel the server refuses isn't asked for again on the next reconnect.
+    this.pendingRejoinChannels.delete(channel)
     // These numerics also answer PART, MODE, etc. Only a pending join makes
     // this a join rejection. A duplicate JOIN's second reply finds none, too.
     const list = this.joinResolvers.get(channel)
