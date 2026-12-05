@@ -583,6 +583,10 @@ async function runOwnerMcp(args: {
   }
   process.on('SIGINT', () => shutdown(130))
   process.on('SIGTERM', () => shutdown(143))
+  // Our stdin closing means the claude session is gone. The IRC socket and reconnect
+  // timers would otherwise keep us alive, holding or retaking the nick.
+  process.stdin.on('end', () => shutdown(0))
+  process.stdin.on('close', () => shutdown(0))
 
   // SIGUSR1: PreCompact hook fires this on the pass-through path (manual /compact
   // or auto-without-directive) to clear the seen-set. Next backfill after
