@@ -114,7 +114,8 @@ bin/dispatcher --dry-run
 ```
 
 Daemon mode holds a persistent IRC connection, re-reads config each tick, and
-auto-reconnects.
+auto-reconnects. If the server isn't reachable at startup, it waits and keeps
+retrying, logging each attempt to `daemon.log`.
 
 ## Lifecycle
 

@@ -250,6 +250,11 @@ async function runDaemon(stateDir: string): Promise<void> {
 
   const bootOrder = withFirst(projectChannel, initialChannels)
   const client = newIrcClient(nick, bootOrder)
+  // daemon.log gets every reconnect attempt, including while waiting out an unreachable
+  // server at startup.
+  client.on('system', (kind, content) => {
+    if (kind === 'reconnecting') log(`orchestrator[daemon]: ${String(content)}\n`)
+  })
   await connectAndWait(client, { host: server, port, nick, autoReconnect: true }, bootOrder)
   log('orchestrator[daemon]: connected\n')
 

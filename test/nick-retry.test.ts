@@ -42,6 +42,14 @@ async function holdNick(ergo: ErgoContext, nick: string): Promise<{ quit(): void
   return { quit: () => holder.quit() }
 }
 
+// Cuts the client's socket from its side after a rejection, and checks nothing is scheduled.
+async function expectNoReconnectAfterCut(client: RoostIrcClientImpl, events: SystemEvent[]): Promise<void> {
+  ;(client as unknown as { irc: { connection: { end(data: null, hadError: boolean): void } } })
+    .irc.connection.end(null, true)
+  await waitFor(() => events.find(e => e.kind === 'disconnected'), 5000, 'no disconnected after the cut')
+  expect(events.filter(e => e.kind === 'reconnecting').length).toBe(0)
+}
+
 // Counts every transport connect the framework makes, to prove a retry opens one socket.
 function countConnects(client: RoostIrcClientImpl): () => number {
   let n = 0
@@ -132,6 +140,7 @@ describe.if(isErgoAvailable())('registration 433 retry (real ergo)', () => {
       expect(text).toContain('registration failed')
       expect(text).toContain('433')
       expect(text).not.toContain('still connecting')
+      await expectNoReconnectAfterCut(client, events)
       await handle.client.close()
     } finally {
       holder.quit()
@@ -201,6 +210,7 @@ describe.if(isErgoAvailable())('registration 433 retry (real ergo)', () => {
       await new Promise<void>(res => setTimeout(res, 300))
       expect(events.filter(e => e.kind === 'registration-retry').length).toBe(0)
       expect(client.registrationFailure()).toContain('432')
+      await expectNoReconnectAfterCut(client, events)
     } finally {
       client.quit()
       await ergo.cleanup()

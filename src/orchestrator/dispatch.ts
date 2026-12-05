@@ -2,15 +2,16 @@ import { targetIsDirect, type RoostIrcClient } from '../irc-client.js'
 import type { SystemKind, ConnectOpts } from '../irc-client.js'
 import type { PluginMessage } from './plugin.js'
 
+// A null timeoutMs waits as long as the client keeps trying.
 export async function waitForReady(
   client: RoostIrcClient,
-  timeoutMs = 10_000
+  timeoutMs: number | null = 10_000
 ): Promise<void> {
   if (client.isReady()) return
   return new Promise((resolve, reject) => {
     // A 433 is retried in the background; keep the last reason so a timeout says why.
     let lastRetry = ''
-    const timer = setTimeout(() => {
+    const timer = timeoutMs === null ? undefined : setTimeout(() => {
       reject(new Error(`IRC connection timed out${lastRetry ? ` (${lastRetry})` : ''}`))
     }, timeoutMs)
     client.on('system', (kind: SystemKind, content) => {
@@ -22,6 +23,10 @@ export async function waitForReady(
       } else if (kind === 'registration-failed') {
         clearTimeout(timer)
         reject(new Error('IRC registration failed'))
+      } else if (kind === 'cap-missing' && !client.isReady()) {
+        // A server without a required cap leaves the socket open and never gets us ready.
+        clearTimeout(timer)
+        reject(new Error(`IRC connection unusable: ${String(content)}`))
       }
     })
   })
@@ -33,7 +38,8 @@ export async function connectAndWait(
   channels: string[]
 ): Promise<void> {
   client.connect(opts)
-  await waitForReady(client)
+  // With autoReconnect a failed first connect is retried, so there is nothing to time out.
+  await waitForReady(client, opts.autoReconnect ? null : undefined)
   await Promise.all(channels.map(ch => client.join(ch)))
 }
 
