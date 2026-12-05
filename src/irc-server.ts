@@ -572,7 +572,6 @@ async function runOwnerMcp(args: {
       username: permbotNick,
       gecos: 'roost-permbot',
       autoReconnect: true,
-      autoReconnectMaxRetries: 10,
     })
     process.stderr.write(`roost-irc[${NICK}]: started in-process permbot (nick ${permbotNick}, sock ${PERM_SOCK})\n`)
   }
@@ -608,7 +607,6 @@ async function runOwnerMcp(args: {
     username: NICK,
     gecos: REALNAME,
     autoReconnect: true,
-    autoReconnectMaxRetries: 10,
   })
   process.stderr.write(`roost-irc[${NICK}]: connecting to ${SERVER}:${PORT}...\n`)
 }

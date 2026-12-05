@@ -444,7 +444,7 @@ describe('permbot lifecycle logging', () => {
     emitSystem('cap-nak', 'CAP NAK: invalid-cap')
     emitSystem('ping', 'PING received foo, PONG sent')
     emitSystem('pong', 'PONG received bar')
-    emitSystem('reconnecting', 'reconnect attempt 1/10 in 2000ms')
+    emitSystem('reconnecting', 'reconnect attempt 1 in 2000ms')
     emitSystem('disconnected', '[roost] disconnected from IRC')
     emitSystem('reconnected', '[roost] reconnected to IRC')
 

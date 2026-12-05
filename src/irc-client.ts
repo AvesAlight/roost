@@ -35,6 +35,17 @@ export interface ClientConfig {
   nickRetryLimit?: number
   /** First backoff delay for a 433 retry; doubles each attempt up to 30s. Default 1000ms. */
   nickRetryBaseMs?: number
+  /** First backoff delay for a reconnect; doubles each attempt up to reconnectMaxMs. Default 1000ms. */
+  reconnectBaseMs?: number
+  /** Cap on the doubling reconnect delay, before jitter. Default 5 minutes. */
+  reconnectMaxMs?: number
+  /** Random extra delay added to each reconnect, so clients don't return in lockstep.
+   *  Default 1000-6000ms. */
+  reconnectJitterMinMs?: number
+  reconnectJitterMaxMs?: number
+  /** How long a session has to stay registered for the next drop to start the backoff
+   *  over. Default 5000ms. */
+  reconnectStableMs?: number
 }
 
 // Extras attached to inbound message events (buffered = reassembled multiline batch).
@@ -65,8 +76,9 @@ export interface ConnectOpts {
   nick: string
   username?: string
   gecos?: string
+  /** Reconnect after a drop, with no attempt limit, until quit(). Starts once the
+   *  client has registered; a failed first connect isn't retried. */
   autoReconnect?: boolean
-  autoReconnectMaxRetries?: number
 }
 
 // The 'lifecycle' kinds (ping/pong/reconnecting/cap-*) are forensic — the permbot

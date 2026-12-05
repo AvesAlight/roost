@@ -79,10 +79,6 @@ describe.if(isErgoAvailable())('reconnect (subprocess)', () => {
       let r = await mcp.client.callTool({ name: 'channel_who', arguments: { channel: '#_ready' } })
       expect(r.isError).toBeFalsy()
 
-      // irc-framework only schedules auto_reconnect if registered_ms_ago > 5000.
-      // Wait 6s so the connection is "safely registered" before we kill it.
-      await new Promise<void>(res => setTimeout(res, 6000))
-
       // Kill ergo — socket close fires, irc_ready goes false
       await dedicated.kill()
 
@@ -96,7 +92,7 @@ describe.if(isErgoAvailable())('reconnect (subprocess)', () => {
       const notReadyText = (((r.content as unknown[])[0] ?? {}) as { text?: string }).text ?? ''
       expect(notReadyText).toContain('not ready')
 
-      // Restart ergo on the same port — MCP auto_reconnect kicks in
+      // Restart ergo on the same port — the MCP reconnects
       await dedicated.restart()
 
       const readyDeadline = Date.now() + 15000
@@ -121,9 +117,6 @@ describe.if(isErgoAvailable())('reconnect (subprocess)', () => {
 
       // Join a channel before the disruption
       await mcp.client.callTool({ name: 'channel_join', arguments: { channel: '#rc-notif-ch' } })
-
-      // Wait 6s so irc-framework will schedule auto_reconnect after the kill
-      await new Promise<void>(res => setTimeout(res, 6000))
 
       // Kill ergo — expect a disconnected notification
       const disconnPromise = mcp.waitForNotification(eventPredicate('disconnected'), 8000)
