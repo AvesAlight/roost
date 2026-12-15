@@ -407,13 +407,14 @@ export function labelNames(labels: GhLabel[] | null | undefined): string[] {
     .sort()
 }
 
-// ---- Batched GraphQL reads (a few calls per plugin per tick) ------------------
+// ---- Batched GraphQL reads (a few calls per plugin per tick) ----------------
 //
 // The per-watch REST path cost ~6 requests per PR every tick; on a busy night
 // that burst tripped GH's secondary (rate) limit. These batch all watched
 // entries into aliased GraphQL queries (e0, e1, …), chunked under GitHub's node
-// limit, so the tick costs one request per chunk (47 PRs or 2,500 issues). Snapshots stay REST-shaped (databaseId →
-// the numeric ids the diff keys on) so PrSnap/IssueSnap and diff.ts are unchanged.
+// limit, so the tick costs one request per chunk. Snapshots stay REST-shaped
+// (databaseId → the numeric ids the diff keys on) so PrSnap/IssueSnap and
+// diff.ts are unchanged.
 
 // Newest-N cap per comment/review connection. A PR busier than this under-reads
 // the older tail (the ids are already recorded as seen, so no false "new"
