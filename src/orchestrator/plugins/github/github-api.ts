@@ -407,12 +407,12 @@ export function labelNames(labels: GhLabel[] | null | undefined): string[] {
     .sort()
 }
 
-// ---- Batched GraphQL reads (one call per plugin per tick) ------------------
+// ---- Batched GraphQL reads (a few calls per plugin per tick) ------------------
 //
 // The per-watch REST path cost ~6 requests per PR every tick; on a busy night
 // that burst tripped GH's secondary (rate) limit. These batch all watched
-// entries into a single aliased GraphQL query (e0, e1, …) so the tick costs one
-// request regardless of watch count. Snapshots stay REST-shaped (databaseId →
+// entries into aliased GraphQL queries (e0, e1, …), chunked under GitHub's node
+// limit, so the tick costs one request per chunk (47 PRs or 2,500 issues). Snapshots stay REST-shaped (databaseId →
 // the numeric ids the diff keys on) so PrSnap/IssueSnap and diff.ts are unchanged.
 
 // Newest-N cap per comment/review connection. A PR busier than this under-reads
@@ -666,15 +666,30 @@ export class GhClient {
     }
   }
 
-  // Batched PR read: one GraphQL call over every entry, isolated per alias.
-  async fetchPrsBatch(entries: Array<{ repo: string; number: number }>): Promise<Map<string, BatchOutcome<GhPrNode>>> {
-    const results = new Map<string, BatchOutcome<GhPrNode>>()
-    // Sequential, not parallel: one burst of queries is what trips the secondary limit.
-    for (const chunk of chunkEntries(entries, PR_NODES_PER_ENTRY)) {
-      const env = await this.runBatchQuery(i => `pullRequest(number:$num${i}){ ${PR_NODE_FIELDS} }`, chunk)
-      const part = mapBatchOutcomes<GhPrNode>(env, chunk, d => (d as { pullRequest?: GhPrNode | null } | null | undefined)?.pullRequest)
-      for (const [key, outcome] of part) results.set(key, outcome)
+  // Chunk entries under the node limit, run the chunks one after another (not
+  // parallel: a burst of queries is what trips the secondary limit), and merge
+  // the per-entry outcomes. A throwing chunk rejects the whole read.
+  private async runChunkedBatch<T>(
+    entries: Array<{ repo: string; number: number }>,
+    nodesPerEntry: number,
+    fieldsBuilder: (varSuffix: number) => string,
+    pick: (aliasData: Record<string, unknown> | null | undefined) => T | null | undefined,
+  ): Promise<Map<string, BatchOutcome<T>>> {
+    const results = new Map<string, BatchOutcome<T>>()
+    for (const chunk of chunkEntries(entries, nodesPerEntry)) {
+      const env = await this.runBatchQuery(fieldsBuilder, chunk)
+      for (const [key, outcome] of mapBatchOutcomes<T>(env, chunk, pick)) results.set(key, outcome)
     }
+    return results
+  }
+
+  // Batched PR read: chunked GraphQL calls over every entry, isolated per alias.
+  async fetchPrsBatch(entries: Array<{ repo: string; number: number }>): Promise<Map<string, BatchOutcome<GhPrNode>>> {
+    const results = await this.runChunkedBatch<GhPrNode>(
+      entries, PR_NODES_PER_ENTRY,
+      i => `pullRequest(number:$num${i}){ ${PR_NODE_FIELDS} }`,
+      d => (d as { pullRequest?: GhPrNode | null } | null | undefined)?.pullRequest,
+    )
     for (const [key, outcome] of results) {
       if (!outcome.ok) continue
       this.warnTruncation(key, [
@@ -688,12 +703,11 @@ export class GhClient {
 
   // Batched issue read: mirror of fetchPrsBatch for the issues plugin.
   async fetchIssuesBatch(entries: Array<{ repo: string; number: number }>): Promise<Map<string, BatchOutcome<GhIssueNode>>> {
-    const results = new Map<string, BatchOutcome<GhIssueNode>>()
-    for (const chunk of chunkEntries(entries, ISSUE_NODES_PER_ENTRY)) {
-      const env = await this.runBatchQuery(i => `issue(number:$num${i}){ ${ISSUE_NODE_FIELDS} }`, chunk)
-      const part = mapBatchOutcomes<GhIssueNode>(env, chunk, d => (d as { issue?: GhIssueNode | null } | null | undefined)?.issue)
-      for (const [key, outcome] of part) results.set(key, outcome)
-    }
+    const results = await this.runChunkedBatch<GhIssueNode>(
+      entries, ISSUE_NODES_PER_ENTRY,
+      i => `issue(number:$num${i}){ ${ISSUE_NODE_FIELDS} }`,
+      d => (d as { issue?: GhIssueNode | null } | null | undefined)?.issue,
+    )
     for (const [key, outcome] of results) {
       if (outcome.ok) this.warnTruncation(key, [{ n: outcome.node.comments?.totalCount, what: 'comments' }])
     }

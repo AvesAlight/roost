@@ -76,8 +76,8 @@ export class GitHubIssuesPlugin extends GhBase {
     })
     const toQuery = resolved.filter(e => !this.entryThrottled(e.key, now))
 
-    // One batched GraphQL read over every non-throttled entry: one request per
-    // tick regardless of watch count.
+    // Batched GraphQL read over every non-throttled entry: one request per
+    // 2,500-issue chunk.
     let batch: Map<string, BatchOutcome<GhIssueNode>>
     try {
       batch = await this.client.fetchIssuesBatch(toQuery.map(e => ({ repo: e.repo, number: e.number })))
