@@ -191,8 +191,8 @@ export class GitHubPrsPlugin extends GhBase {
     })
     const toQuery = resolved.filter(e => !this.entryThrottled(e.key, now))
 
-    // One batched GraphQL read over every non-throttled entry: one request per
-    // tick regardless of watch count, vs ~6 REST calls per PR.
+    // Batched GraphQL read over every non-throttled entry: one request per
+    // chunk (sized under GitHub's node limit), vs ~6 REST calls per PR.
     let batch: Map<string, BatchOutcome<GhPrNode>>
     try {
       batch = await this.client.fetchPrsBatch(toQuery.map(e => ({ repo: e.repo, number: e.number })))

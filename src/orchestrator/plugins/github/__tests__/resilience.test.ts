@@ -583,3 +583,99 @@ describe('readEntry failure-threshold state machine (direct, injected clock)', (
     await expect(p.call('k', async () => { throw new Error('bun.spawn died') }, T0)).rejects.toThrow('bun.spawn died')
   })
 })
+
+// ---- GhClient batch chunking (GitHub's 500,000 possible-node query limit) ----
+// Existing coverage of the same client seam: the exec-level cases above
+// (stubGhSpawn) and gh-timeout.test.ts. These inject `run` instead so each
+// query gh would have been sent is observable.
+
+const NODE_LIMIT = 500_000
+
+// GitHub's possible-node count: a connection with first/last N costs
+// N * (1 + its children); a plain field costs its children. Matches the 10,426
+// per PR (47 PRs = 490,022, 48 = 500,448) GitHub's own error reports.
+function possibleNodes(query: string): number {
+  let i = query.indexOf('{') + 1  // skip the query's own opening brace
+  const selection = (): number => {
+    let total = 0
+    while (i < query.length && query[i] !== '}') {
+      const m = /^\s*(?:\w+\s*:\s*)?\w+/.exec(query.slice(i))
+      if (!m) { i++; continue }
+      i += m[0].length
+      let n: number | null = null
+      if (query[i] === '(') {
+        const close = query.indexOf(')', i)
+        const cap = /(?:first|last):(\d+)/.exec(query.slice(i, close))
+        if (cap) n = Number(cap[1])
+        i = close + 1
+      }
+      while (query[i] === ' ') i++
+      let children = 0
+      if (query[i] === '{') { i++; children = selection(); i++ }
+      total += n === null ? children : n * (1 + children)
+    }
+    return total
+  }
+  return selection()
+}
+
+// A `run` that records each gh invocation's query and answers every alias with
+// a resolved PR/issue carrying its own number.
+function recordingRun(kind: 'pullRequest' | 'issue') {
+  const queries: string[] = []
+  const run = async (args: string[]) => {
+    queries.push(args.find(a => a.startsWith('query='))!)
+    const data: Record<string, unknown> = {}
+    args.forEach((a, k) => {
+      const m = /^num(\d+)=(\d+)$/.exec(a)
+      if (m && args[k - 1] === '-F') data[`e${m[1]}`] = { [kind]: { number: Number(m[2]) } }
+    })
+    return { code: 0, stdout: JSON.stringify({ data }), stderr: '' }
+  }
+  return { queries, run }
+}
+
+const prEntries = (n: number) => Array.from({ length: n }, (_, k) => ({ repo: 'org/repo', number: k + 1 }))
+
+describe('GhClient batch chunking', () => {
+  it('100 watched PRs split into several queries, none over 500,000 possible nodes, every PR read once', async () => {
+    const { queries, run } = recordingRun('pullRequest')
+    const out = await new GhClient(() => {}, { run }).fetchPrsBatch(prEntries(100))
+    expect(queries.length).toBeGreaterThan(1)
+    for (const q of queries) expect(possibleNodes(q)).toBeLessThanOrEqual(NODE_LIMIT)
+    expect(out.size).toBe(100)
+    for (let n = 1; n <= 100; n++) expect(out.get(`org/repo#${n}`)).toEqual({ ok: true, node: { number: n } })
+  })
+
+  it('47 PRs fit one query and 48 need two (the counts GitHub reported at the limit)', async () => {
+    const at47 = recordingRun('pullRequest')
+    await new GhClient(() => {}, { run: at47.run }).fetchPrsBatch(prEntries(47))
+    expect(at47.queries.map(possibleNodes)).toEqual([490_022])
+    const at48 = recordingRun('pullRequest')
+    await new GhClient(() => {}, { run: at48.run }).fetchPrsBatch(prEntries(48))
+    expect(at48.queries).toHaveLength(2)
+  })
+
+  it('issue reads chunk under the same limit', async () => {
+    const { queries, run } = recordingRun('issue')
+    const out = await new GhClient(() => {}, { run }).fetchIssuesBatch(prEntries(6000))
+    expect(queries.length).toBeGreaterThan(1)
+    for (const q of queries) expect(possibleNodes(q)).toBeLessThanOrEqual(NODE_LIMIT)
+    expect(out.size).toBe(6000)
+  })
+
+  it('a failing later chunk rejects the whole read (the caller trips its breaker, as before)', async () => {
+    let calls = 0
+    const run = async () => {
+      if (++calls === 2) return { code: 1, stdout: '', stderr: 'gh: HTTP 403: You have exceeded a secondary rate limit' }
+      return { code: 0, stdout: JSON.stringify({ data: {} }), stderr: '' }
+    }
+    await expect(new GhClient(() => {}, { run }).fetchPrsBatch(prEntries(100))).rejects.toBeInstanceOf(GhError)
+  })
+
+  it('an empty watch list sends nothing', async () => {
+    const { queries, run } = recordingRun('pullRequest')
+    expect((await new GhClient(() => {}, { run }).fetchPrsBatch([])).size).toBe(0)
+    expect(queries).toHaveLength(0)
+  })
+})
