@@ -438,6 +438,26 @@ const PR_NODE_FIELDS = `
     reviewThreads(last:${BATCH_CONNECTION_CAP}){ totalCount nodes{ comments(last:${BATCH_CONNECTION_CAP}){ nodes{ databaseId url author{ login } body path line originalLine } } } }
 `
 
+// GitHub rejects a query whose possible-node total exceeds this (the total is
+// each connection's count, multiplied through its parents).
+const GRAPHQL_NODE_LIMIT = 500_000
+
+// Possible nodes one PR alias can return: reviews + comments + threads, each
+// thread's comments, labels, the commit, closing issues. Keep in step with
+// PR_NODE_FIELDS; a test counts the nodes in the query actually sent.
+const PR_NODES_PER_ENTRY =
+  3 * BATCH_CONNECTION_CAP + BATCH_CONNECTION_CAP * BATCH_CONNECTION_CAP + 100 + 1 + 25
+const ISSUE_NODES_PER_ENTRY = BATCH_CONNECTION_CAP + 100
+
+// Split entries so one query stays under GRAPHQL_NODE_LIMIT. Lowering the
+// connection caps alone only moves the watch count at which a single query fails.
+export function chunkEntries<T>(entries: readonly T[], nodesPerEntry: number): T[][] {
+  const size = Math.max(1, Math.floor(GRAPHQL_NODE_LIMIT / nodesPerEntry))
+  const chunks: T[][] = []
+  for (let i = 0; i < entries.length; i += size) chunks.push(entries.slice(i, i + size))
+  return chunks
+}
+
 const ISSUE_NODE_FIELDS = `
     number
     title
@@ -648,9 +668,13 @@ export class GhClient {
 
   // Batched PR read: one GraphQL call over every entry, isolated per alias.
   async fetchPrsBatch(entries: Array<{ repo: string; number: number }>): Promise<Map<string, BatchOutcome<GhPrNode>>> {
-    if (!entries.length) return new Map()
-    const env = await this.runBatchQuery(i => `pullRequest(number:$num${i}){ ${PR_NODE_FIELDS} }`, entries)
-    const results = mapBatchOutcomes<GhPrNode>(env, entries, d => (d as { pullRequest?: GhPrNode | null } | null | undefined)?.pullRequest)
+    const results = new Map<string, BatchOutcome<GhPrNode>>()
+    // Sequential, not parallel: one burst of queries is what trips the secondary limit.
+    for (const chunk of chunkEntries(entries, PR_NODES_PER_ENTRY)) {
+      const env = await this.runBatchQuery(i => `pullRequest(number:$num${i}){ ${PR_NODE_FIELDS} }`, chunk)
+      const part = mapBatchOutcomes<GhPrNode>(env, chunk, d => (d as { pullRequest?: GhPrNode | null } | null | undefined)?.pullRequest)
+      for (const [key, outcome] of part) results.set(key, outcome)
+    }
     for (const [key, outcome] of results) {
       if (!outcome.ok) continue
       this.warnTruncation(key, [
@@ -664,9 +688,12 @@ export class GhClient {
 
   // Batched issue read: mirror of fetchPrsBatch for the issues plugin.
   async fetchIssuesBatch(entries: Array<{ repo: string; number: number }>): Promise<Map<string, BatchOutcome<GhIssueNode>>> {
-    if (!entries.length) return new Map()
-    const env = await this.runBatchQuery(i => `issue(number:$num${i}){ ${ISSUE_NODE_FIELDS} }`, entries)
-    const results = mapBatchOutcomes<GhIssueNode>(env, entries, d => (d as { issue?: GhIssueNode | null } | null | undefined)?.issue)
+    const results = new Map<string, BatchOutcome<GhIssueNode>>()
+    for (const chunk of chunkEntries(entries, ISSUE_NODES_PER_ENTRY)) {
+      const env = await this.runBatchQuery(i => `issue(number:$num${i}){ ${ISSUE_NODE_FIELDS} }`, chunk)
+      const part = mapBatchOutcomes<GhIssueNode>(env, chunk, d => (d as { issue?: GhIssueNode | null } | null | undefined)?.issue)
+      for (const [key, outcome] of part) results.set(key, outcome)
+    }
     for (const [key, outcome] of results) {
       if (outcome.ok) this.warnTruncation(key, [{ n: outcome.node.comments?.totalCount, what: 'comments' }])
     }
