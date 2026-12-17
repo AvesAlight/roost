@@ -230,10 +230,6 @@ describe('computeIssueEvents — normal diff (prevIssue = IssueSnap)', () => {
 // load-bearing field mappings: GraphQL databaseId → the numeric ids diff keys on,
 // author.login → user.login, url → html_url, rollup → ci_state, and issue state
 // lower-cased to the REST 'open'/'closed' the diff and shouldPush compare against.
-function stripPrSnap(snap: PrSnapInternal): PrSnap {
-  return Object.fromEntries(Object.entries(snap).filter(([k]) => !k.startsWith('_'))) as unknown as PrSnap
-}
-
 describe('buildPrSnapshot — GraphQL node → internal snapshot', () => {
   const node: GhPrNode = {
     number: 10, title: 'PR ten', url: 'https://github.com/org/repo/pull/10',
@@ -288,14 +284,14 @@ describe('buildPrSnapshot — GraphQL node → internal snapshot', () => {
       const snap = buildPrSnapshot('org/repo', 10, withComments([
         { databaseId: 1, body: linkback },
         { databaseId: 2, body: 'looks good' },
-      ])) as PrSnapInternal
+      ]))
       expect(snap.seen_conversation_comment_ids).toEqual([2])
     })
 
     it('only matches the leading marker, so a human quoting it mid-comment still posts', () => {
       const snap = buildPrSnapshot('org/repo', 10, withComments([
         { databaseId: 3, body: 'why does it say <!-- linear-linkback --> here?' },
-      ])) as PrSnapInternal
+      ]))
       expect(snap.seen_conversation_comment_ids).toEqual([3])
     })
 
@@ -306,7 +302,7 @@ describe('buildPrSnapshot — GraphQL node → internal snapshot', () => {
     })
 
     it('does not emit on a live tick when the linkback arrives', () => {
-      const prev = stripPrSnap(buildPrSnapshot('org/repo', 10, withComments([])))
+      const { snap: prev } = snapshotPrFromNode('org/repo', 10, withComments([]), undefined, new Set())
       const { events } = snapshotPrFromNode('org/repo', 10, withComments([{ databaseId: 1, body: linkback }]), prev, new Set())
       expect(events.filter(e => e.kind === 'pr_conversation_comment')).toEqual([])
     })

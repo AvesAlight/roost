@@ -39,11 +39,9 @@ function sortedIds<T extends { id?: number }>(items: T[]): number[] {
   return items.filter(c => c.id != null).map(c => c.id as number).sort((a, b) => a - b)
 }
 
-// Linear's GitHub integration comments on every PR that closes a Linear issue,
-// dumping the whole issue body behind this marker. Agents already have the
-// issue, so the comment is dropped before it reaches the snapshot: live diff,
-// backlog dump and the backlog count all skip it. Matched on the leading marker,
-// not the author login, so a bot rename doesn't break it.
+// Linear comments on PRs that close a Linear issue, with the whole issue body
+// behind this marker. Agents already have the issue, so drop it. Match the
+// marker, not the author login, so a bot rename doesn't break it.
 const LINEAR_LINKBACK_MARKER = '<!-- linear-linkback -->'
 
 function isLinearLinkback(c: { body?: string | null }): boolean {
