@@ -39,6 +39,15 @@ function sortedIds<T extends { id?: number }>(items: T[]): number[] {
   return items.filter(c => c.id != null).map(c => c.id as number).sort((a, b) => a - b)
 }
 
+// Linear comments on PRs that close a Linear issue, with the whole issue body
+// behind this marker. Agents already have the issue, so drop it. Match the
+// marker, not the author login, so a bot rename doesn't break it.
+const LINEAR_LINKBACK_MARKER = '<!-- linear-linkback -->'
+
+function isLinearLinkback(c: { body?: string | null }): boolean {
+  return (c.body ?? '').trimStart().startsWith(LINEAR_LINKBACK_MARKER)
+}
+
 function indexById<T extends { id?: number }>(items: T[]): Record<number, T> {
   const out: Record<number, T> = {}
   for (const item of items) {
@@ -71,7 +80,7 @@ export function buildPrSnapshot(repo: string, number: number, node: GhPrNode): P
     html_url: c.url,
     user: { login: c.author?.login },
     body: c.body,
-  }))
+  })).filter(c => !isLinearLinkback(c))
   const reviews: GhReview[] = (node.reviews?.nodes ?? []).map(r => ({
     id: r.databaseId,
     html_url: r.url,

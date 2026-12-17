@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { computePrEvents, computeIssueEvents, buildPrSnapshot, buildIssueSnapshot } from '../scraper.js'
+import { computePrEvents, computeIssueEvents, buildPrSnapshot, buildIssueSnapshot, snapshotPrFromNode } from '../scraper.js'
 import { BACKLOG_COMMENT_CAP } from '../diff.js'
 import type { PrSnap, IssueSnap } from '../types.js'
 import type { PrSnapInternal, IssueSnapInternal } from '../scraper.js'
@@ -271,6 +271,41 @@ describe('buildPrSnapshot — GraphQL node → internal snapshot', () => {
     expect(snap._review_comments_by_id[100]).toMatchObject({ id: 100, html_url: 'rc/100', user: { login: 'alice' }, path: 'a.ts', line: 12, original_line: 11 })
     expect(snap._conversation_comments_by_id[500]).toMatchObject({ id: 500, user: { login: 'carol' } })
     expect(snap._reviews_by_id[900]).toMatchObject({ id: 900, state: 'APPROVED', user: { login: 'rev' } })
+  })
+
+  describe('Linear linkback comment', () => {
+    const linkback = '<!-- linear-linkback -->\n<details><summary>C-1 the whole issue</summary></details>'
+    const withComments = (nodes: Array<{ databaseId: number; body: string }>): GhPrNode => ({
+      ...node,
+      comments: { totalCount: nodes.length, nodes: nodes.map(n => ({ ...n, url: `c/${n.databaseId}`, author: { login: 'linear-code' } })) },
+    })
+
+    it('is dropped from the snapshot but a normal comment beside it is kept', () => {
+      const snap = buildPrSnapshot('org/repo', 10, withComments([
+        { databaseId: 1, body: linkback },
+        { databaseId: 2, body: 'looks good' },
+      ]))
+      expect(snap.seen_conversation_comment_ids).toEqual([2])
+    })
+
+    it('only matches the leading marker, so a human quoting it mid-comment still posts', () => {
+      const snap = buildPrSnapshot('org/repo', 10, withComments([
+        { databaseId: 3, body: 'why does it say <!-- linear-linkback --> here?' },
+      ]))
+      expect(snap.seen_conversation_comment_ids).toEqual([3])
+    })
+
+    it('as the only pre-watch comment, emits no backlog framing and no comment event', () => {
+      const bare: GhPrNode = { ...withComments([{ databaseId: 1, body: linkback }]), reviewThreads: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] } }
+      const { events } = snapshotPrFromNode('org/repo', 10, bare, null, new Set())
+      expect(events.filter(e => e.kind === 'pr_has_existing_comments' || e.kind === 'pr_conversation_comment')).toEqual([])
+    })
+
+    it('does not emit on a live tick when the linkback arrives', () => {
+      const { snap: prev } = snapshotPrFromNode('org/repo', 10, withComments([]), undefined, new Set())
+      const { events } = snapshotPrFromNode('org/repo', 10, withComments([{ databaseId: 1, body: linkback }]), prev, new Set())
+      expect(events.filter(e => e.kind === 'pr_conversation_comment')).toEqual([])
+    })
   })
 
   it('an empty node yields empty streams and a null CI state (no false terminal)', () => {
