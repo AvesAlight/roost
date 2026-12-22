@@ -199,9 +199,23 @@ describe('claude-opus-5-5 and claude-sonnet-5-5 rates', () => {
     })
   })
 
-  it('prices Sonnet 5.5 at $2/$10', () => {
+  it('prices Sonnet 5.5 at $2/$10 with cache reads at 0.05x input', () => {
     expect(PRICING['claude-sonnet-5-5']).toEqual({
-      input: 2, output: 10, cache_creation_5m: 2.50, cache_creation_1h: 4, cache_read: 0.20,
+      input: 2, output: 10, cache_creation_5m: 2.50, cache_creation_1h: 4, cache_read: 0.10,
+    })
+  })
+})
+
+describe('claude-opus-5-6 and claude-sonnet-5-6 rates (Anthropic pricing page)', () => {
+  it('prices Opus 5.6 at $4/$20 with cache reads at 0.05x input', () => {
+    expect(PRICING['claude-opus-5-6']).toEqual({
+      input: 4, output: 20, cache_creation_5m: 5, cache_creation_1h: 8, cache_read: 0.20,
+    })
+  })
+
+  it('prices Sonnet 5.6 at $2/$10 with cache reads at 0.05x input', () => {
+    expect(PRICING['claude-sonnet-5-6']).toEqual({
+      input: 2, output: 10, cache_creation_5m: 2.50, cache_creation_1h: 4, cache_read: 0.10,
     })
   })
 })
