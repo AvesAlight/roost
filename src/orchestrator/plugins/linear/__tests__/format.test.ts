@@ -107,7 +107,6 @@ describe('formatLinearMessage', () => {
       comment_url: `${url}#comment-c1`,
       author: 'alice',
       body: 'looks good\nshipping',
-      body_preview: 'looks good\nshipping',
     }
     expect(formatLinearMessage(ev)).toBe(
       `Issue C-758 comment by alice:\nlooks good\nshipping\n${url}#comment-c1`
@@ -124,7 +123,6 @@ describe('formatLinearMessage', () => {
     parent_comment_url: `${url}#comment-c1`,
     author: 'alice',
     body: 'first line\n\nthird line',
-    body_preview: 'first line\n\nthird line',
   }
 
   it('renders linear_thread_reply as header / body / url', () => {

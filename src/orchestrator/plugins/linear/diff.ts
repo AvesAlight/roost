@@ -17,13 +17,11 @@ export interface LinearStateEvent extends BaseLinearEvent {
   toStatus: string | null
 }
 
-// What top-level comments and thread replies both carry.
 interface LinearCommentFields extends BaseLinearEvent {
   comment_id: string
   comment_url: string
   author: string | null
   body: string
-  body_preview: string
 }
 
 export interface LinearCommentEvent extends LinearCommentFields {
@@ -233,7 +231,6 @@ function formatCommentEvent(
     comment_url: `${snap.url ?? ''}#comment-${c.id}`,
     author: c.user?.name ?? null,
     body,
-    body_preview: body.slice(0, 280),
   }
   if (c.parent?.id) {
     const parent = parentLookup[c.parent.id]
