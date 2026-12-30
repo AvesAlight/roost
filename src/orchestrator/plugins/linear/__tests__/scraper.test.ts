@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { LinearScraper, isLinearNotFoundError, type LinearGraphqlSurface } from '../scraper.js'
+import { LinearScraper, TEAM_ISSUES_QUERY, isLinearNotFoundError, type LinearGraphqlSurface } from '../scraper.js'
 import { isTombstone, type LinearIssueSnap } from '../types.js'
 import type { RawLinearIssue, LinearSeedEvent } from '../diff.js'
 import { LinearError } from '../linear-api.js'
@@ -222,5 +222,123 @@ describe('LinearScraper.scrapeIssue', () => {
     const s = new LinearScraper(c)
     await s.scrapeIssue('ENG-42', null)
     expect(captured).toEqual({ id: 'ENG-42' })
+  })
+})
+
+describe('LinearScraper.scrapeIssues', () => {
+  type Vars = { id?: string; teamKey?: string; numbers?: number[]; first?: number }
+
+  // Stub over two sets of issues: what a team batch returns, and what only a
+  // single lookup can find. Records each call's variables.
+  function teamClient(batched: string[], singleOnly: string[] = []) {
+    const calls: Vars[] = []
+    const client: LinearGraphqlSurface = {
+      graphql: async (_q, vars) => {
+        const v = vars as Vars
+        calls.push(v)
+        if (v.id) {
+          if (singleOnly.includes(v.id)) return { issue: rawIssue({ identifier: v.id }) }
+          throw notFoundError()
+        }
+        const nodes = v.numbers!
+          .map(n => `${v.teamKey}-${n}`)
+          .filter(id => batched.includes(id))
+          .map(identifier => rawIssue({ identifier }))
+        return { issues: { nodes } }
+      },
+    }
+    return { client, calls }
+  }
+
+  const watch = (...ids: string[]) => ids.map(identifier => ({ identifier, prev: null }))
+
+  it('sends one query per team, skipping duplicates and tombstones', async () => {
+    const { client, calls } = teamClient(['C-1', 'C-2', 'D-7'])
+    await new LinearScraper(client).scrapeIssues([
+      ...watch('C-1', 'C-2', 'C-1', 'D-7'),
+      { identifier: 'C-3', prev: { identifier: 'C-3', disappeared: true } },
+    ])
+    expect(calls).toEqual([
+      { teamKey: 'C', numbers: [1, 2], first: 2 },
+      { teamKey: 'D', numbers: [7], first: 1 },
+    ])
+  })
+
+  it('chunks a team past the page limit', async () => {
+    const ids = Array.from({ length: 251 }, (_, i) => `C-${i + 1}`)
+    const { client, calls } = teamClient(ids)
+    const outcomes = await new LinearScraper(client).scrapeIssues(watch(...ids))
+    expect(calls.map(c => c.numbers!.length)).toEqual([250, 1])
+    expect(outcomes.size).toBe(251)
+  })
+
+  it('returns the same result as a single lookup of the same issue', async () => {
+    const raw = rawIssue({
+      comments: { nodes: [{ id: 'c1', body: 'hi', user: { name: 'alice' }, parent: null }] },
+    })
+    const batch = await new LinearScraper({ graphql: async () => ({ issues: { nodes: [raw] } }) })
+      .scrapeIssues(watch('C-758'))
+    const single = await new LinearScraper(mockClient(raw)).scrapeIssue('C-758', null)
+    expect(batch.get('C-758')).toEqual({ ok: true, result: single })
+  })
+
+  it('tombstones an identifier missing from the batch once', async () => {
+    const { client, calls } = teamClient(['C-1'])
+    const scraper = new LinearScraper(client)
+    const first = (await scraper.scrapeIssues(watch('C-1', 'C-2'))).get('C-2')
+    if (!first?.ok) throw new Error('expected a result')
+    expect(first.result.events.map(e => e.kind)).toEqual(['linear_issue_disappeared'])
+    expect(isTombstone(first.result.next)).toBe(true)
+
+    calls.length = 0
+    const second = (await scraper.scrapeIssues([{ identifier: 'C-2', prev: first.result.next }])).get('C-2')
+    expect(calls).toEqual([])
+    expect(second).toEqual({ ok: true, result: { next: first.result.next, events: [] } })
+  })
+
+  it('keeps an issue the batch omits but a single lookup finds (it moved teams)', async () => {
+    const { client } = teamClient(['C-1'], ['C-2'])
+    const outcome = (await new LinearScraper(client).scrapeIssues(watch('C-1', 'C-2'))).get('C-2')
+    if (!outcome?.ok) throw new Error('expected a result')
+    expect(isTombstone(outcome.result.next)).toBe(false)
+    expect(outcome.result.events.map(e => e.kind)).toEqual(['linear_issue_added_to_watch'])
+  })
+
+  it('keeps a number Linear would reject out of the batch', async () => {
+    // Linear fails the whole query on a number past 32-bit int, which would
+    // stall every other watch on the team.
+    const { client, calls } = teamClient(['C-2147483647'])
+    await new LinearScraper(client).scrapeIssues(watch('C-2147483647', 'C-2147483648'))
+    expect(calls).toEqual([
+      { teamKey: 'C', numbers: [2147483647], first: 1 },
+      { id: 'C-2147483648' },
+    ])
+  })
+
+  it('fails only the team whose query failed, without single lookups', async () => {
+    let calls = 0
+    const outcomes = await new LinearScraper({
+      graphql: async (_q, vars) => {
+        calls++
+        if ((vars as Vars).teamKey === 'C') throw new LinearError('boom')
+        return { issues: { nodes: [rawIssue({ identifier: 'D-7' })] } }
+      },
+    }).scrapeIssues(watch('C-1', 'C-2', 'D-7'))
+    expect([...outcomes].map(([id, o]) => [id, o.ok])).toEqual([['C-1', false], ['C-2', false], ['D-7', true]])
+    expect(calls).toBe(2)
+  })
+
+  it('treats a response with no issues connection as a failure, not as missing issues', async () => {
+    const outcomes = await new LinearScraper({ graphql: async () => undefined }).scrapeIssues(watch('C-1'))
+    expect(outcomes.get('C-1')?.ok).toBe(false)
+  })
+
+  it('asks for archived issues and bounds every connection', () => {
+    // `issue(id:)` returns archived issues; the `issues` connection hides them
+    // unless asked, which would read as the issue disappearing.
+    expect(TEAM_ISSUES_QUERY).toContain('includeArchived: true')
+    for (const connection of ['labels', 'comments', 'attachments']) {
+      expect(TEAM_ISSUES_QUERY).toContain(`${connection}(first: 50)`)
+    }
   })
 })

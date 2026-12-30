@@ -10,12 +10,22 @@ import { RATE_LIMIT_WINDOW_MS, type RateLimitInfo } from '../../_rate-limit.js'
 
 // ---- Test scaffolding ----------------------------------------------------
 
+// Answers both query shapes from one per-identifier handler: a team batch, where
+// a null is an omitted node, or a single lookup.
+function respond(vars: unknown, handler: (id: string) => RawLinearIssue | null) {
+  const { id, teamKey, numbers } = vars as { id?: string; teamKey?: string; numbers?: number[] }
+  if (id) return { issue: handler(id) }
+  const nodes = numbers!.flatMap(n => {
+    const identifier = `${teamKey}-${n}`
+    const raw = handler(identifier)
+    return raw ? [{ ...raw, identifier }] : []
+  })
+  return { issues: { nodes } }
+}
+
 function mockClient(handler: (id: string) => RawLinearIssue | null): LinearClientLike {
   return {
-    graphql: async (_q, vars) => {
-      const id = (vars as { id: string }).id
-      return { issue: handler(id) }
-    },
+    graphql: async (_q, vars) => respond(vars, handler),
     getLastRateLimit: () => null,
   }
 }
@@ -205,10 +215,10 @@ describe('LinearIssuesPlugin.runTick — hard fetch error isolation', () => {
   function throwingClient(failId: string): LinearClientLike {
     return {
       graphql: async (_q, vars) => {
-        const id = (vars as { id: string }).id
-        if (id === failId) throw new LinearError('linear graphql failed: HTTP 400 (code=INPUT_ERROR)')
+        // The failing entry is absent from the batch and errors on its own lookup.
+        if ((vars as { id?: string }).id === failId) throw new LinearError('linear graphql failed: HTTP 400 (code=INPUT_ERROR)')
         // A non-failing entry returns a completed issue so it emits a state change.
-        return { issue: rawIssue({ state: { type: 'completed', name: 'Done' } }) }
+        return respond(vars, id => id === failId ? null : rawIssue({ state: { type: 'completed', name: 'Done' } }))
       },
       getLastRateLimit: () => null,
     }
@@ -272,7 +282,7 @@ describe('LinearIssuesPlugin.runTick — hard fetch error isolation', () => {
     const tick1 = await plugin(throwingClient('C-758')).runTick(cfg, { issues: { 'C-758': snapC758 } })
     expect(tick1.messages.filter(e => e.text.includes('fetch failing'))).toHaveLength(1)
     const recovered: LinearClientLike = {
-      graphql: async () => ({ issue: rawIssue({ state: { type: 'completed', name: 'Done' } }) }),
+      graphql: async (_q, vars) => respond(vars, () => rawIssue({ state: { type: 'completed', name: 'Done' } })),
       getLastRateLimit: () => null,
     }
     const tick2 = await plugin(recovered).runTick(cfg, tick1.state as LinearIssuePluginState)
@@ -302,9 +312,9 @@ describe('LinearIssuesPlugin.runTick — hard fetch error isolation', () => {
     // the slot), and a failing tick again (warns — proving the slot cleared).
     let phase: 'fail' | 'clean' = 'fail'
     const toggleClient: LinearClientLike = {
-      graphql: async () => {
+      graphql: async (_q, vars) => {
         if (phase === 'fail') throw new LinearError('boom')
-        return { issue: rawIssue() }
+        return respond(vars, () => rawIssue())
       },
       getLastRateLimit: () => null,
     }
@@ -323,20 +333,24 @@ describe('LinearIssuesPlugin.runTick — hard fetch error isolation', () => {
     expect(r3.messages.filter(e => e.text.includes('fetch failing'))).toHaveLength(1)
   })
 
-  it('a typo\'d issue id on team C does not suppress team C\'s own fetch-fail cooldown, and vice versa', async () => {
-    // Sharpest case for entryKey slotting: two watched entries on the same team
-    // that both fetch-fail must each get their own cooldown slot.
+  it('a failed batch is one call; every watch keeps its prior state and warns, each in its own cooldown slot', async () => {
     const cfg: OrchestratorConfig = {
       project: 'proj',
       plugins: { 'linear-issues': { watched: [{ identifier: 'C-758' }, { identifier: 'C-759' }] } },
     }
+    const issues = { 'C-758': snapC758, 'C-759': { ...snapC758, identifier: 'C-759' } }
+    let calls = 0
     const failing: LinearClientLike = {
-      graphql: async () => { throw new LinearError('boom') },
+      graphql: async () => { calls++; throw new LinearError('boom') },
       getLastRateLimit: () => null,
     }
-    const result = await plugin(failing).runTick(cfg, { issues: { 'C-758': snapC758, 'C-759': snapC758 } })
-    const warns = result.messages.filter(e => e.text.includes('fetch failing'))
-    expect(warns).toHaveLength(2)
+    const result = await plugin(failing).runTick(cfg, { issues })
+    expect(calls).toBe(1)
+    expect((result.state as LinearIssuePluginState).issues).toEqual(issues)
+    expect(result.messages.map(e => e.text)).toEqual([
+      '[linear-issues] issue C-758 fetch failing: boom',
+      '[linear-issues] issue C-759 fetch failing: boom',
+    ])
   })
 
   it('a non-LinearError defect is rethrown — runTick rejects, it must crash the tick', async () => {
