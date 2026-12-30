@@ -126,14 +126,17 @@ export function groupByTeam(identifiers: string[]): { teams: Map<string, TeamMem
   return { teams, malformed }
 }
 
-// Parse "<TEAM>-<N>" into its parts. Returns null on shapes that can't address
-// a Linear issue: missing dash, empty team segment, non-positive number.
+// Linear rejects a larger `number` filter value and fails the whole query.
+const MAX_ISSUE_NUMBER = 0x7fffffff
+
+// Parse "<TEAM>-<N>" into its parts. Returns null on shapes that can't go in a
+// batch query: missing dash, empty team segment, number out of range.
 function parseLinearIdentifier(identifier: string): { team: string; number: number } | null {
   const dash = identifier.lastIndexOf('-')
   if (dash <= 0) return null
   const team = identifier.slice(0, dash)
   const num = parseInt(identifier.slice(dash + 1), 10)
-  if (!team || !Number.isFinite(num) || num <= 0) return null
+  if (!team || !Number.isFinite(num) || num <= 0 || num > MAX_ISSUE_NUMBER) return null
   return { team, number: num }
 }
 

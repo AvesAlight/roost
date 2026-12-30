@@ -244,7 +244,7 @@ describe('LinearScraper.scrapeIssues', () => {
           .map(n => `${v.teamKey}-${n}`)
           .filter(id => batched.includes(id))
           .map(identifier => rawIssue({ identifier }))
-        return { issues: { nodes, pageInfo: { hasNextPage: singleOnly.length > 0 } } }
+        return { issues: { nodes } }
       },
     }
     return { client, calls }
@@ -296,12 +296,23 @@ describe('LinearScraper.scrapeIssues', () => {
     expect(second).toEqual({ ok: true, result: { next: first.result.next, events: [] } })
   })
 
-  it('keeps an issue the batch omits but a single lookup finds (moved, or a truncated page)', async () => {
+  it('keeps an issue the batch omits but a single lookup finds (it moved teams)', async () => {
     const { client } = teamClient(['C-1'], ['C-2'])
     const outcome = (await new LinearScraper(client).scrapeIssues(watch('C-1', 'C-2'))).get('C-2')
     if (!outcome?.ok) throw new Error('expected a result')
     expect(isTombstone(outcome.result.next)).toBe(false)
     expect(outcome.result.events.map(e => e.kind)).toEqual(['linear_issue_added_to_watch'])
+  })
+
+  it('keeps a number Linear would reject out of the batch', async () => {
+    // Linear fails the whole query on a number past 32-bit int, which would
+    // stall every other watch on the team.
+    const { client, calls } = teamClient(['C-2147483647'])
+    await new LinearScraper(client).scrapeIssues(watch('C-2147483647', 'C-2147483648'))
+    expect(calls).toEqual([
+      { teamKey: 'C', numbers: [2147483647], first: 1 },
+      { id: 'C-2147483648' },
+    ])
   })
 
   it('fails only the team whose query failed, without single lookups', async () => {
