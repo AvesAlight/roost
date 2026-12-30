@@ -186,13 +186,42 @@ describe('diffLinearIssue — comments', () => {
   })
 
   it('emits several new comments from one tick oldest first', () => {
-    const cur = baseSnap({ seen_comment_ids: ['a-uuid', 'z-uuid'] })
+    const cur = baseSnap({ seen_comment_ids: ['a-uuid', 'm-uuid', 'z-uuid'] })
     const comments: RawLinearComment[] = [
       { id: 'a-uuid', body: 'newer', createdAt: '2026-01-02T00:00:00.000Z', user: null, parent: null },
       { id: 'z-uuid', body: 'older', createdAt: '2026-01-01T00:00:00.000Z', user: null, parent: null },
+      { id: 'm-uuid', body: 'middle', createdAt: '2026-01-01T12:00:00.000Z', user: null, parent: null },
     ]
     const events = diffLinearIssue(baseSnap(), cur, { comments, githubAttachments: [] })
-    expect(events.map(e => (e as LinearCommentEvent).body)).toEqual(['older', 'newer'])
+    expect(events.map(e => (e as LinearCommentEvent).body)).toEqual(['older', 'middle', 'newer'])
+  })
+
+  // The query returns the newest 50, so deleting one pulls an older comment
+  // into the fetch with an id the previous poll never saw.
+  const comment = (i: number): RawLinearComment => ({
+    id: `c${i}`,
+    body: `comment ${i}`,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    user: null,
+    parent: null,
+  })
+  const poll = (all: number[]) => {
+    const comments = all.slice(-50).reverse().map(comment)
+    return { comments, snap: buildLinearSnap(rawIssue({ comments: { nodes: comments } })) }
+  }
+  const sixty = Array.from({ length: 60 }, (_, i) => i)
+  const relayedBetween = (before: number[], after: number[]) => {
+    const cur = poll(after)
+    return diffLinearIssue(poll(before).snap, cur.snap, { comments: cur.comments, githubAttachments: [] })
+      .map(e => (e as LinearCommentEvent).comment_id)
+  }
+
+  it('relays nothing when a deletion pulls an older comment into the fetch', () => {
+    expect(relayedBetween(sixty, sixty.filter(i => i !== 55))).toEqual([])
+  })
+
+  it('relays only the new comment when deletions and a post land in one tick', () => {
+    expect(relayedBetween(sixty, [...sixty.filter(i => i !== 55 && i !== 56), 60])).toEqual(['c60'])
   })
 
   it('thread reply carries parent_author=null when parent comment dropped from snapshot', () => {
