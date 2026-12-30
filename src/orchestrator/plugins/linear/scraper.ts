@@ -43,7 +43,7 @@ const ISSUE_FIELDS = `
   url
   state { type name }
   labels(first: 50) { nodes { name } }
-  comments(first: 50) { nodes { id body user { name } parent { id } } }
+  comments(first: 50) { nodes { id body createdAt user { name } parent { id } } }
   attachments(first: 50) { nodes { id sourceType url title } }
 `
 
