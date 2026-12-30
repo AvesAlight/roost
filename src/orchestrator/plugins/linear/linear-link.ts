@@ -102,6 +102,30 @@ export function prKey(repo: string, number: number): string {
   return `${repo.toLowerCase()}#${number}`
 }
 
+export interface TeamMember {
+  identifier: string
+  number: number
+}
+
+// Group identifiers by team key, the unit Linear's `issues` filter batches on.
+// `malformed` collects the ones that don't parse as <TEAM>-<N>.
+export function groupByTeam(identifiers: string[]): { teams: Map<string, TeamMember[]>; malformed: string[] } {
+  const teams = new Map<string, TeamMember[]>()
+  const malformed: string[] = []
+  for (const identifier of identifiers) {
+    const parsed = parseLinearIdentifier(identifier)
+    if (!parsed) {
+      malformed.push(identifier)
+      continue
+    }
+    const member = { identifier, number: parsed.number }
+    const members = teams.get(parsed.team)
+    if (members) members.push(member)
+    else teams.set(parsed.team, [member])
+  }
+  return { teams, malformed }
+}
+
 // Parse "<TEAM>-<N>" into its parts. Returns null on shapes that can't address
 // a Linear issue: missing dash, empty team segment, non-positive number.
 function parseLinearIdentifier(identifier: string): { team: string; number: number } | null {
@@ -139,26 +163,19 @@ export class LinearAttachmentResolver {
   // a typo in `watch linear` shouldn't poison the whole batch.
   async resolve(identifiers: string[]): Promise<Map<string, string[]>> {
     if (!identifiers.length) return new Map()
-    const byTeam = new Map<string, number[]>()
-    for (const id of identifiers) {
-      const parsed = parseLinearIdentifier(id)
-      if (!parsed) {
-        this.log(`[linear-link] skipping malformed Linear identifier "${id}" — expected <TEAM>-<N>\n`)
-        continue
-      }
-      const numbers = byTeam.get(parsed.team)
-      if (numbers) numbers.push(parsed.number)
-      else byTeam.set(parsed.team, [parsed.number])
+    const { teams, malformed } = groupByTeam(identifiers)
+    for (const id of malformed) {
+      this.log(`[linear-link] skipping malformed Linear identifier "${id}" — expected <TEAM>-<N>\n`)
     }
-    if (!byTeam.size) return new Map()
+    if (!teams.size) return new Map()
 
     // Parallel per-team queries. The query shape can't batch across teams (the
     // `team.key.eq` filter is per-call); M teams = M round trips. Typical case
     // is M=1 in single-team workspaces.
     const teamResults = await Promise.all(
-      [...byTeam.entries()].map(async ([team, numbers]) => ({
+      [...teams.entries()].map(async ([team, members]) => ({
         team,
-        result: await this.query(team, numbers),
+        result: await this.query(team, members.map(m => m.number)),
       })),
     )
 

@@ -19,10 +19,10 @@ import {
   type RateLimitStatics,
 } from '../../plugin-api.js'
 import { tryClaimPerLinearId, type PerLinearIdCommand } from './grammar.js'
-import { LinearClient, LinearError } from './linear-api.js'
+import { LinearClient } from './linear-api.js'
 import { LinearScraper } from './scraper.js'
 import { formatLinearMessage } from './format.js'
-import { isTombstone, type LinearIssuePluginState, type LinearIssueState, type LinearWatchedEntry } from './types.js'
+import { isTombstone, type LinearIssuePluginState, type LinearWatchedEntry } from './types.js'
 
 interface LinearIssuesPluginConfig {
   watched?: LinearWatchedEntry[]
@@ -176,55 +176,45 @@ export class LinearIssuesPlugin extends BasePlugin {
       return { state: { issues: {} }, messages: [], channels: [] }
     }
 
-    const client = this.getClient()
-    const scraper = new LinearScraper(client)
-
-    const scraped = await Promise.all(watched.map(async entry => {
-      const key = entry.identifier
-      const prevEntry: LinearIssueState | null | undefined =
-        prev === null ? undefined : (prev.issues[key] ?? null)
-      try {
-        const { next, events } = await scraper.scrapeIssue(entry.identifier, prevEntry)
-        this._fetchFailWarnGate.clear(key)
-        return { kind: 'ok' as const, key, next, events, entryChannels: entry.channels ?? [] }
-      } catch (e) {
-        // Non-domain defects re-throw so they still crash the tick with a stack
-        // (the orchestrator backstop logs it) rather than reading as an API
-        // outage. A LinearError is a per-entry condition: one entry failing
-        // must not reject the whole Promise.all and drop every sibling's
-        // events for the tick — the batch-collapse shape.
-        if (!(e instanceof LinearError)) throw e
-        return { kind: 'error' as const, key, entryChannels: entry.channels ?? [], error: e }
-      }
-    }))
+    const scraper = new LinearScraper(this.getClient())
+    // prev === null is the orchestrator-wide seed; a missing entry is a new watch.
+    const outcomes = await scraper.scrapeIssues(watched.map(({ identifier }) => ({
+      identifier,
+      prev: prev === null ? undefined : (prev.issues[identifier] ?? null),
+    })))
 
     const curState: LinearIssuePluginState = { issues: {} }
     const messages: PluginMessage[] = []
-    for (const item of scraped) {
-      if (item.kind === 'error') {
+    for (const entry of watched) {
+      const key = entry.identifier
+      const entryChannels = entry.channels ?? []
+      const outcome = outcomes.get(key)!
+      if (!outcome.ok) {
         // Preserve the prior watermark so a recovered tick doesn't re-seed the
         // entry (which would replay the now-watching + backlog events).
-        const prior = prev?.issues[item.key]
-        if (prior !== undefined) curState.issues[item.key] = prior
-        const detail = item.error instanceof Error ? item.error.message : String(item.error)
-        this.log(`linear-issues: error fetching issue ${item.key}: ${detail}\n`)
-        if (this._fetchFailWarnGate.claim(item.key, Date.now())) {
-          const issueChan = linearIssueChannel(project, item.key)
+        const prior = prev?.issues[key]
+        if (prior !== undefined) curState.issues[key] = prior
+        const detail = outcome.error.message
+        this.log(`linear-issues: error fetching issue ${key}: ${detail}\n`)
+        if (this._fetchFailWarnGate.claim(key, Date.now())) {
+          const issueChan = linearIssueChannel(project, key)
           messages.push({
-            channels: this.resolveChannels([issueChan], item.entryChannels),
-            text: `[linear-issues] issue ${item.key} fetch failing: ${detail}`,
+            channels: this.resolveChannels([issueChan], entryChannels),
+            text: `[linear-issues] issue ${key} fetch failing: ${detail}`,
           })
         }
         continue
       }
-      curState.issues[item.key] = item.next
-      for (const event of item.events) {
+      this._fetchFailWarnGate.clear(key)
+      const { next, events } = outcome.result
+      curState.issues[key] = next
+      for (const event of events) {
         if (event.kind === 'linear_issue_added_to_watch') {
-          const issueChan = linearIssueChannel(project, item.key)
-          const routingChannels = this.resolveChannels([issueChan], item.entryChannels).filter(ch => ch !== projectChannel)
+          const issueChan = linearIssueChannel(project, key)
+          const routingChannels = this.resolveChannels([issueChan], entryChannels).filter(ch => ch !== projectChannel)
           messages.push({
             channels: [projectChannel],
-            text: `now watching linear issue ${item.key} — routing events to ${routingChannels.join(', ')}`,
+            text: `now watching linear issue ${key} — routing events to ${routingChannels.join(', ')}`,
           })
           continue
         }
@@ -237,9 +227,9 @@ export class LinearIssuesPlugin extends BasePlugin {
           })
           continue
         }
-        const issueChan = linearIssueChannel(project, item.key)
+        const issueChan = linearIssueChannel(project, key)
         messages.push({
-          channels: this.resolveChannels([issueChan], item.entryChannels),
+          channels: this.resolveChannels([issueChan], entryChannels),
           text: formatLinearMessage(event),
         })
       }
