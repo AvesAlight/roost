@@ -278,9 +278,14 @@ export function diffLinearIssue(
   }
 
   const commentLookup = indexComments(ctx.comments)
-  const newCommentIds = new Set(newIds(prev.seen_comment_ids, cur.seen_comment_ids))
-  for (const c of inCreationOrder(ctx.comments)) {
-    if (!newCommentIds.has(c.id)) continue
+  const seen = new Set(prev.seen_comment_ids)
+  const ordered = inCreationOrder(ctx.comments)
+  // The query returns only the newest comments, so a deletion pulls an older
+  // one into the fetch. It's unseen but not new: skip anything before the
+  // oldest seen comment. With none seen, findIndex gives -1 and all relay.
+  const oldestSeen = ordered.findIndex(c => seen.has(c.id))
+  for (const c of ordered.slice(oldestSeen + 1)) {
+    if (seen.has(c.id)) continue
     events.push(formatCommentEvent(c, cur, commentLookup))
   }
 
@@ -316,9 +321,7 @@ export function seedLinearIssue(snap: LinearIssueSnap): LinearEvent[] {
 // These builders emit the actual items as the same event kinds the live diff
 // uses, so they route and render identically to fresh comments.
 //
-// Ordering: the dump runs oldest to newest by `createdAt`, so the
-// most-recent-K cap slices the tail. The github backlog merges by id instead,
-// which only works because its ids are monotonic.
+// Ordering: oldest to newest, so the most-recent-K cap slices the tail.
 //
 // Formatting is deferred to a thunk per item so only the kept K are formatted
 // — the cap exists to bound the work for a large pre-watch history, and
