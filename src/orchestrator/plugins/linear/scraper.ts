@@ -10,7 +10,7 @@
 import type { LinearIssueSnap, LinearIssueState } from './types.js'
 import { isTombstone } from './types.js'
 import { LinearError } from './linear-api.js'
-import { ATTACHMENT_PAGE_SIZE, groupByTeam } from './linear-link.js'
+import { LINEAR_PAGE_SIZE, groupByTeam } from './linear-link.js'
 import {
   backlogLinearIssueEvents,
   buildLinearSnap,
@@ -197,9 +197,9 @@ export class LinearScraper {
   private async fetchByTeam(identifiers: string[]): Promise<Map<string, RawLinearIssue | LinearError>> {
     const fetched = new Map<string, RawLinearIssue | LinearError>()
     const chunks = [...groupByTeam(identifiers).teams].flatMap(([teamKey, members]) =>
-      Array.from({ length: Math.ceil(members.length / ATTACHMENT_PAGE_SIZE) }, (_, i) => ({
+      Array.from({ length: Math.ceil(members.length / LINEAR_PAGE_SIZE) }, (_, i) => ({
         teamKey,
-        members: members.slice(i * ATTACHMENT_PAGE_SIZE, (i + 1) * ATTACHMENT_PAGE_SIZE),
+        members: members.slice(i * LINEAR_PAGE_SIZE, (i + 1) * LINEAR_PAGE_SIZE),
       })),
     )
     await Promise.all(chunks.map(async ({ teamKey, members }) => {

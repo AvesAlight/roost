@@ -333,23 +333,7 @@ describe('LinearIssuesPlugin.runTick — hard fetch error isolation', () => {
     expect(r3.messages.filter(e => e.text.includes('fetch failing'))).toHaveLength(1)
   })
 
-  it('a typo\'d issue id on team C does not suppress team C\'s own fetch-fail cooldown, and vice versa', async () => {
-    // Sharpest case for entryKey slotting: two watched entries on the same team
-    // that both fetch-fail must each get their own cooldown slot.
-    const cfg: OrchestratorConfig = {
-      project: 'proj',
-      plugins: { 'linear-issues': { watched: [{ identifier: 'C-758' }, { identifier: 'C-759' }] } },
-    }
-    const failing: LinearClientLike = {
-      graphql: async () => { throw new LinearError('boom') },
-      getLastRateLimit: () => null,
-    }
-    const result = await plugin(failing).runTick(cfg, { issues: { 'C-758': snapC758, 'C-759': snapC758 } })
-    const warns = result.messages.filter(e => e.text.includes('fetch failing'))
-    expect(warns).toHaveLength(2)
-  })
-
-  it('a failed batch is one call, and every watch keeps its prior state and warns', async () => {
+  it('a failed batch is one call; every watch keeps its prior state and warns, each in its own cooldown slot', async () => {
     const cfg: OrchestratorConfig = {
       project: 'proj',
       plugins: { 'linear-issues': { watched: [{ identifier: 'C-758' }, { identifier: 'C-759' }] } },

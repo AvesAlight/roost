@@ -351,7 +351,7 @@ export const TEAM_PROJECT_OPEN_ISSUES_QUERY = `query($teamKey: String!, $project
   }
 }`
 
-// Linear's per-page max; matches `ATTACHMENT_PAGE_SIZE` in linear-link.ts.
+// Linear's per-page max; matches `LINEAR_PAGE_SIZE` in linear-link.ts.
 const TEAM_ISSUES_PAGE_SIZE = 250
 
 // Backstop against a stuck/repeating cursor spinning a dispatcher tick
@@ -484,7 +484,7 @@ export class LinearClient {
         // `hasNextPage: true` with no cursor to follow it — the same silent-
         // truncation shape as the original bug (an incomplete issue set that
         // looks complete). Warn loudly rather than return a partial set
-        // unremarked; see linear-link.ts's ATTACHMENT_PAGE_SIZE warn for the
+        // unremarked; see linear-link.ts's LINEAR_PAGE_SIZE warn for the
         // house pattern.
         this.log(`[linear-new-issues] WARN: team "${teamKey}" issues query returned hasNextPage=true with no endCursor (page ${page + 1}) — stopping with a partial result.\n`)
         break

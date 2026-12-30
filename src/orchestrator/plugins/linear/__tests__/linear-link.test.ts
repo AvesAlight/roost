@@ -3,7 +3,7 @@ import {
   LinearAttachmentResolver,
   makeBatchedAttachmentQuery,
   BATCHED_ATTACHMENTS_QUERY,
-  ATTACHMENT_PAGE_SIZE,
+  LINEAR_PAGE_SIZE,
   prKey,
   type AttachmentQuery,
   type AttachmentQueryResult,
@@ -141,7 +141,7 @@ describe('LinearAttachmentResolver.resolve', () => {
     const map = await new LinearAttachmentResolver(fn, log).resolve(['noDash', '-758', 'C-', 'C-abc', 'C-1'])
     expect(calls).toHaveLength(1)
     expect(calls[0]?.numbers).toEqual([1])
-    expect(logs.filter(m => m.includes('malformed Linear identifier'))).toHaveLength(4)
+    expect(logs.filter(m => m.includes('malformed or out of range'))).toHaveLength(4)
     expect(map.get('x/y#1')).toEqual(['C-1'])
   })
 
@@ -165,7 +165,7 @@ describe('LinearAttachmentResolver.resolve', () => {
     const warn = logs.find(m => m.includes('paginated'))
     expect(warn).toBeDefined()
     expect(warn).toContain('team "C"')
-    expect(warn).toContain(`>${ATTACHMENT_PAGE_SIZE}`)
+    expect(warn).toContain(`>${LINEAR_PAGE_SIZE}`)
   })
 
   it('handles an issue with null attachments cleanly', async () => {
@@ -197,7 +197,7 @@ describe('makeBatchedAttachmentQuery', () => {
     const result = await query('C', [1, 2])
     expect(calls).toHaveLength(1)
     expect(calls[0]?.query).toBe(BATCHED_ATTACHMENTS_QUERY)
-    expect(calls[0]?.variables).toEqual({ teamKey: 'C', numbers: [1, 2], first: ATTACHMENT_PAGE_SIZE })
+    expect(calls[0]?.variables).toEqual({ teamKey: 'C', numbers: [1, 2], first: LINEAR_PAGE_SIZE })
     expect(result.nodes).toHaveLength(1)
     expect(result.nodes[0]?.identifier).toBe('C-1')
     expect(result.hasNextPage).toBe(false)

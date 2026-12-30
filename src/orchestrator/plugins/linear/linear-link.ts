@@ -58,9 +58,10 @@ export interface AttachmentQueryResult {
 // Per-team query. `numbers` is the slice of watched issue numbers in this team.
 export type AttachmentQuery = (teamKey: string, numbers: number[]) => Promise<AttachmentQueryResult>
 
-// Linear's per-page max. Above this we silently lose the tail without a guard
-// — the resolver logs a loud warn if a team's response paginates.
-export const ATTACHMENT_PAGE_SIZE = 250
+// Linear's per-page max. Sizes the issue poll's chunks and the attachments
+// query. Above it the attachments query silently loses the tail, so the
+// resolver logs a loud warn if a team's response paginates.
+export const LINEAR_PAGE_SIZE = 250
 
 export const BATCHED_ATTACHMENTS_QUERY = `query LinearAttachmentsByTeam($teamKey: String!, $numbers: [Float!]!, $first: Int!) {
   issues(filter: { team: { key: { eq: $teamKey } }, number: { in: $numbers } }, first: $first) {
@@ -84,7 +85,7 @@ export function makeBatchedAttachmentQuery(client: LinearGraphqlSurface): Attach
     const data = (await client.graphql(BATCHED_ATTACHMENTS_QUERY, {
       teamKey,
       numbers,
-      first: ATTACHMENT_PAGE_SIZE,
+      first: LINEAR_PAGE_SIZE,
     })) as
       | { issues?: { nodes?: RawIssueWithAttachments[]; pageInfo?: { hasNextPage?: boolean } } | null }
       | null
@@ -108,7 +109,7 @@ export interface TeamMember {
 }
 
 // Group identifiers by team key, the unit Linear's `issues` filter batches on.
-// `malformed` collects the ones that don't parse as <TEAM>-<N>.
+// `malformed` collects the ones that are malformed or out of range.
 export function groupByTeam(identifiers: string[]): { teams: Map<string, TeamMember[]>; malformed: string[] } {
   const teams = new Map<string, TeamMember[]>()
   const malformed: string[] = []
@@ -162,13 +163,13 @@ export class LinearAttachmentResolver {
   // repo names case-insensitively — `prKey()` below mirrors this normalization
   // on the lookup side so casing drift can't silently break routing.
   //
-  // Malformed identifiers (no `-`, empty team/number) are logged and skipped —
-  // a typo in `watch linear` shouldn't poison the whole batch.
+  // Malformed or out-of-range identifiers are logged and skipped — a typo in
+  // `watch linear` shouldn't poison the whole batch.
   async resolve(identifiers: string[]): Promise<Map<string, string[]>> {
     if (!identifiers.length) return new Map()
     const { teams, malformed } = groupByTeam(identifiers)
     for (const id of malformed) {
-      this.log(`[linear-link] skipping malformed Linear identifier "${id}" — expected <TEAM>-<N>\n`)
+      this.log(`[linear-link] skipping Linear identifier "${id}" — malformed or out of range\n`)
     }
     if (!teams.size) return new Map()
 
@@ -185,14 +186,14 @@ export class LinearAttachmentResolver {
     const map = new Map<string, string[]>()
     for (const { team, result } of teamResults) {
       if (result.hasNextPage) {
-        // Growth case: the team has > ATTACHMENT_PAGE_SIZE issues matching the
+        // Growth case: the team has > LINEAR_PAGE_SIZE issues matching the
         // number-in filter (or Linear paginated for another reason). The tail
         // is silently dropped on this call — warn loudly so an operator
         // notices before workers miss PR events.
         this.log(
           `[linear-link] WARN: team "${team}" attachment query paginated ` +
-          `(>${ATTACHMENT_PAGE_SIZE} matches) — Linear cross-link routing will miss the tail. ` +
-          `Reduce watched-issue count per team or bump ATTACHMENT_PAGE_SIZE.\n`,
+          `(>${LINEAR_PAGE_SIZE} matches) — Linear cross-link routing will miss the tail. ` +
+          `Reduce watched-issue count per team.\n`,
         )
       }
       for (const issue of result.nodes) {
