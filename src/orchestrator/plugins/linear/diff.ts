@@ -89,6 +89,7 @@ export const BACKLOG_COMMENT_CAP = 20
 export interface RawLinearComment {
   id: string
   body: string | null
+  createdAt: string
   user?: { name: string | null } | null
   parent?: { id: string } | null
 }
@@ -203,6 +204,12 @@ function indexGithubAtts(atts: GithubAttachmentEntry[]): Record<string, GithubAt
   return out
 }
 
+// Linear returns comments newest first and its ids are random UUIDs, so only
+// `createdAt` (ISO 8601, so it sorts as a string) gives creation order.
+function inCreationOrder(comments: RawLinearComment[]): RawLinearComment[] {
+  return [...comments].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
 function newIds(prev: string[] | undefined, cur: string[]): string[] {
   const prevSet = new Set(prev ?? [])
   return cur.filter(id => !prevSet.has(id))
@@ -271,9 +278,9 @@ export function diffLinearIssue(
   }
 
   const commentLookup = indexComments(ctx.comments)
-  for (const cid of newIds(prev.seen_comment_ids, cur.seen_comment_ids)) {
-    const c = commentLookup[cid]
-    if (!c) continue
+  const newCommentIds = new Set(newIds(prev.seen_comment_ids, cur.seen_comment_ids))
+  for (const c of inCreationOrder(ctx.comments)) {
+    if (!newCommentIds.has(c.id)) continue
     events.push(formatCommentEvent(c, cur, commentLookup))
   }
 
@@ -309,11 +316,9 @@ export function seedLinearIssue(snap: LinearIssueSnap): LinearEvent[] {
 // These builders emit the actual items as the same event kinds the live diff
 // uses, so they route and render identically to fresh comments.
 //
-// Ordering: Linear comment ids are UUIDs, not monotonic like GitHub
-// databaseIds, so id-sort is meaningless. `ctx.comments` arrives in creation
-// order from the API, so the dump iterates that array order and the
-// most-recent-K cap slices the tail of it. This is a deliberate deviation
-// from the github backlog's id-merge (which relies on monotonic ids).
+// Ordering: the dump runs oldest to newest by `createdAt`, so the
+// most-recent-K cap slices the tail. The github backlog merges by id instead,
+// which only works because its ids are monotonic.
 //
 // Formatting is deferred to a thunk per item so only the kept K are formatted
 // — the cap exists to bound the work for a large pre-watch history, and
@@ -334,7 +339,7 @@ export function backlogLinearIssueEvents(
   cap: number = BACKLOG_COMMENT_CAP,
 ): { events: LinearEvent[]; total: number; posted: number } {
   const parentLookup = indexComments(comments)
-  const items: BacklogItem[] = comments.map(c => ({
+  const items: BacklogItem[] = inCreationOrder(comments).map(c => ({
     format: () => formatCommentEvent(c, snap, parentLookup),
   }))
   const posted = pickMostRecentK(items, cap)
