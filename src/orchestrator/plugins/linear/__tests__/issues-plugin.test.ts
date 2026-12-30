@@ -144,7 +144,7 @@ describe('LinearIssuesPlugin.runTick — routing', () => {
     // path triggers seed events. prev=null in runTick means orchestrator-wide
     // seed, which suppresses all events; that's a separate path.
     const client = mockClient(() => rawIssue({
-      comments: { nodes: [{ id: 'c-old', body: 'old', user: { name: 'a' }, parent: null }] },
+      comments: { nodes: [{ id: 'c-old', body: 'old', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'a' }, parent: null }] },
     }))
     const cfg: OrchestratorConfig = {
       project: 'proj',
@@ -408,7 +408,7 @@ describe('LinearIssuesPlugin.runTick — disappeared lifecycle', () => {
 describe('LinearIssuesPlugin.runTick — backlog seed once-only', () => {
   it('first tick (entry new to populated state) emits backlog; second tick does not re-emit', async () => {
     const client = mockClient(() => rawIssue({
-      comments: { nodes: [{ id: 'c1', body: 'old', user: null, parent: null }] },
+      comments: { nodes: [{ id: 'c1', body: 'old', createdAt: '2026-01-01T00:00:00.000Z', user: null, parent: null }] },
     }))
     const cfg: OrchestratorConfig = {
       project: 'proj',

@@ -95,8 +95,8 @@ describe('buildLinearSnap', () => {
     const snap = buildLinearSnap(rawIssue({
       labels: { nodes: [{ name: 'urgent' }, { name: 'bug' }] },
       comments: { nodes: [
-        { id: 'c1', body: 'hi', user: { name: 'alice' }, parent: null },
-        { id: 'c2', body: 'reply', user: { name: 'bob' }, parent: { id: 'c1' } },
+        { id: 'c1', body: 'hi', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null },
+        { id: 'c2', body: 'reply', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'bob' }, parent: { id: 'c1' } },
       ] },
       attachments: { nodes: [
         { id: 'a1', sourceType: 'github', url: 'https://github.com/Org/Repo/pull/5', title: null },
@@ -159,7 +159,7 @@ describe('diffLinearIssue — comments', () => {
   it('emits linear_comment for top-level (parent==null)', () => {
     const prev = baseSnap({ seen_comment_ids: [] })
     const cur = baseSnap({ seen_comment_ids: ['c1'] })
-    const comments: RawLinearComment[] = [{ id: 'c1', body: 'hello', user: { name: 'alice' }, parent: null }]
+    const comments: RawLinearComment[] = [{ id: 'c1', body: 'hello', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null }]
     const events = diffLinearIssue(prev, cur, { comments, githubAttachments: [] })
     const ev = events.find(e => e.kind === 'linear_comment') as LinearCommentEvent | undefined
     expect(ev).toBeDefined()
@@ -172,8 +172,8 @@ describe('diffLinearIssue — comments', () => {
     const prev = baseSnap({ seen_comment_ids: ['c1'] })
     const cur = baseSnap({ seen_comment_ids: ['c1', 'c2'] })
     const comments: RawLinearComment[] = [
-      { id: 'c1', body: 'parent', user: { name: 'bob' }, parent: null },
-      { id: 'c2', body: 'reply', user: { name: 'alice' }, parent: { id: 'c1' } },
+      { id: 'c1', body: 'parent', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'bob' }, parent: null },
+      { id: 'c2', body: 'reply', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: { id: 'c1' } },
     ]
     const events = diffLinearIssue(prev, cur, { comments, githubAttachments: [] })
     const ev = events.find(e => e.kind === 'linear_thread_reply') as LinearThreadReplyEvent | undefined
@@ -185,13 +185,23 @@ describe('diffLinearIssue — comments', () => {
     expect(ev?.comment_url).toMatch(/#comment-c2$/)
   })
 
+  it('emits several new comments from one tick oldest first', () => {
+    const cur = baseSnap({ seen_comment_ids: ['a-uuid', 'z-uuid'] })
+    const comments: RawLinearComment[] = [
+      { id: 'a-uuid', body: 'newer', createdAt: '2026-01-02T00:00:00.000Z', user: null, parent: null },
+      { id: 'z-uuid', body: 'older', createdAt: '2026-01-01T00:00:00.000Z', user: null, parent: null },
+    ]
+    const events = diffLinearIssue(baseSnap(), cur, { comments, githubAttachments: [] })
+    expect(events.map(e => (e as LinearCommentEvent).body)).toEqual(['older', 'newer'])
+  })
+
   it('thread reply carries parent_author=null when parent comment dropped from snapshot', () => {
     // Edge: parent older than the comment window the API returned. The reply
     // event still fires; parent_author goes null.
     const prev = baseSnap({ seen_comment_ids: [] })
     const cur = baseSnap({ seen_comment_ids: ['c2'] })
     const comments: RawLinearComment[] = [
-      { id: 'c2', body: 'reply', user: { name: 'alice' }, parent: { id: 'c-missing' } },
+      { id: 'c2', body: 'reply', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: { id: 'c-missing' } },
     ]
     const events = diffLinearIssue(prev, cur, { comments, githubAttachments: [] })
     const ev = events.find(e => e.kind === 'linear_thread_reply') as LinearThreadReplyEvent | undefined
@@ -241,12 +251,12 @@ describe('seedLinearIssue', () => {
 // ---- backlogLinearIssueEvents ---------------------------------------------
 
 describe('backlogLinearIssueEvents', () => {
-  it('emits comment events in API array order, not id-sort', () => {
-    // UUIDs that sort lexicographically opposite to creation order — the dump
-    // must follow the array (creation) order, not the id order.
+  it('emits comment events in creation order, not array or id order', () => {
+    // Newest first, as Linear sends them, with ids that sort opposite to
+    // creation order.
     const comments: RawLinearComment[] = [
-      { id: 'z-uuid', body: 'oldest', user: { name: 'alice' }, parent: null },
-      { id: 'a-uuid', body: 'newest', user: { name: 'bob' }, parent: null },
+      { id: 'a-uuid', body: 'newest', createdAt: '2026-01-02T00:00:00.000Z', user: { name: 'bob' }, parent: null },
+      { id: 'z-uuid', body: 'oldest', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null },
     ]
     const { events } = backlogLinearIssueEvents(baseSnap(), comments)
     const bodies = events.map(e => (e as LinearCommentEvent).body)
@@ -255,8 +265,8 @@ describe('backlogLinearIssueEvents', () => {
 
   it('emits thread replies as linear_thread_reply with parent context', () => {
     const comments: RawLinearComment[] = [
-      { id: 'c1', body: 'parent', user: { name: 'bob' }, parent: null },
-      { id: 'c2', body: 'reply', user: { name: 'alice' }, parent: { id: 'c1' } },
+      { id: 'c1', body: 'parent', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'bob' }, parent: null },
+      { id: 'c2', body: 'reply', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: { id: 'c1' } },
     ]
     const { events } = backlogLinearIssueEvents(baseSnap(), comments)
     const reply = events.find(e => e.kind === 'linear_thread_reply') as LinearThreadReplyEvent | undefined
@@ -270,16 +280,15 @@ describe('backlogLinearIssueEvents', () => {
     const comments: RawLinearComment[] = Array.from({ length: 25 }, (_, i) => ({
       id: `c${i}`,
       body: `comment ${i}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
       user: null,
       parent: null,
-    }))
+    })).reverse()
     const { events, total, posted } = backlogLinearIssueEvents(baseSnap(), comments, 20)
     expect(total).toBe(25)
     expect(posted).toBe(20)
-    // Most recent K = the last 20 in array order.
     const bodies = events.map(e => (e as LinearCommentEvent).body)
-    expect(bodies[0]).toBe('comment 5')
-    expect(bodies[bodies.length - 1]).toBe('comment 24')
+    expect(bodies).toEqual(Array.from({ length: 20 }, (_, i) => `comment ${i + 5}`))
   })
 
   it('returns empty when there are no comments', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { LinearScraper, TEAM_ISSUES_QUERY, isLinearNotFoundError, type LinearGraphqlSurface } from '../scraper.js'
+import { LinearScraper, ISSUE_QUERY, TEAM_ISSUES_QUERY, isLinearNotFoundError, type LinearGraphqlSurface } from '../scraper.js'
 import { isTombstone, type LinearIssueSnap } from '../types.js'
 import type { RawLinearIssue, LinearSeedEvent } from '../diff.js'
 import { LinearError } from '../linear-api.js'
@@ -99,8 +99,8 @@ describe('LinearScraper.scrapeIssue', () => {
   it('new-to-watch with pre-existing comments emits backlog framing + real comment events', async () => {
     const s = new LinearScraper(mockClient(rawIssue({
       comments: { nodes: [
-        { id: 'c1', body: 'old', user: { name: 'alice' }, parent: null },
-        { id: 'c2', body: 'old', user: { name: 'bob' }, parent: null },
+        { id: 'c1', body: 'old', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null },
+        { id: 'c2', body: 'old', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'bob' }, parent: null },
       ] },
     })))
     const r = await s.scrapeIssue('C-758', null)
@@ -117,11 +117,11 @@ describe('LinearScraper.scrapeIssue', () => {
     expect(r.events.some(e => e.kind === 'linear_comment')).toBe(true)
   })
 
-  it('new-to-watch backlog preserves API array order, not id-sort', async () => {
+  it('new-to-watch backlog posts in creation order, not array or id order', async () => {
     const s = new LinearScraper(mockClient(rawIssue({
       comments: { nodes: [
-        { id: 'z-uuid', body: 'oldest', user: { name: 'alice' }, parent: null },
-        { id: 'a-uuid', body: 'newest', user: { name: 'bob' }, parent: null },
+        { id: 'a-uuid', body: 'newest', createdAt: '2026-01-02T00:00:00.000Z', user: { name: 'bob' }, parent: null },
+        { id: 'z-uuid', body: 'oldest', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null },
       ] },
     })))
     const r = await s.scrapeIssue('C-758', null)
@@ -274,7 +274,7 @@ describe('LinearScraper.scrapeIssues', () => {
 
   it('returns the same result as a single lookup of the same issue', async () => {
     const raw = rawIssue({
-      comments: { nodes: [{ id: 'c1', body: 'hi', user: { name: 'alice' }, parent: null }] },
+      comments: { nodes: [{ id: 'c1', body: 'hi', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'alice' }, parent: null }] },
     })
     const batch = await new LinearScraper({ graphql: async () => ({ issues: { nodes: [raw] } }) })
       .scrapeIssues(watch('C-758'))
@@ -339,6 +339,12 @@ describe('LinearScraper.scrapeIssues', () => {
     expect(TEAM_ISSUES_QUERY).toContain('includeArchived: true')
     for (const connection of ['labels', 'comments', 'attachments']) {
       expect(TEAM_ISSUES_QUERY).toContain(`${connection}(first: 50)`)
+    }
+  })
+
+  it('asks for comment creation times in both queries', () => {
+    for (const query of [ISSUE_QUERY, TEAM_ISSUES_QUERY]) {
+      expect(query).toMatch(/comments\(first: 50\) \{ nodes \{[^}]*createdAt/)
     }
   })
 })
