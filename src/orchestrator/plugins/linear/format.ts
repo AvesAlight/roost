@@ -8,10 +8,10 @@ import type {
   LinearSeedEvent,
 } from './diff.js'
 
-// linear_comment renders as three lines (header + body + url); the rest render
-// as a single line.
+// Comment kinds render as header + body + url; the rest render as a single line.
 const COMMENT_KINDS: ReadonlySet<string> = new Set([
   'linear_comment',
+  'linear_thread_reply',
 ])
 
 function formatStateChange(ev: LinearStateEvent): string {
@@ -27,12 +27,6 @@ function formatLabels(ev: LinearLabelEvent): string {
 
 function formatPrLinked(ev: LinearGithubPrLinkedEvent): string {
   return `Issue ${ev.identifier} PR linked: ${ev.pr_repo}#${ev.pr_number} — ${ev.pr_url}`
-}
-
-function formatThreadReply(ev: LinearThreadReplyEvent): string {
-  const author = ev.author ?? '?'
-  const parent = ev.parent_author ?? '?'
-  return `Issue ${ev.identifier} thread reply by ${author} on ${parent}'s comment — ${ev.comment_url}`
 }
 
 function formatDisappeared(ev: LinearSeedEvent): string {
@@ -60,8 +54,12 @@ function formatBacklogSeed(ev: LinearSeedEvent): string {
   return `Issue ${ev.identifier} BACKLOG: posting ${total} pre-watch comments below`
 }
 
-function formatCommentHeader(ev: LinearCommentEvent): string {
-  return `Issue ${ev.identifier} comment by ${ev.author ?? '?'}:`
+function formatCommentHeader(ev: LinearCommentEvent | LinearThreadReplyEvent): string {
+  const author = ev.author ?? '?'
+  if (ev.kind === 'linear_thread_reply') {
+    return `Issue ${ev.identifier} thread reply by ${author} on ${ev.parent_author ?? '?'}'s comment:`
+  }
+  return `Issue ${ev.identifier} comment by ${author}:`
 }
 
 export function formatLinearEvent(event: LinearEvent): string {
@@ -69,19 +67,17 @@ export function formatLinearEvent(event: LinearEvent): string {
   if (kind === 'linear_state_changed') return formatStateChange(event as LinearStateEvent)
   if (kind === 'linear_labels_changed') return formatLabels(event as LinearLabelEvent)
   if (kind === 'linear_github_pr_linked') return formatPrLinked(event as LinearGithubPrLinkedEvent)
-  if (kind === 'linear_thread_reply') return formatThreadReply(event as LinearThreadReplyEvent)
   if (kind === 'linear_issue_disappeared') return formatDisappeared(event as LinearSeedEvent)
   if (kind === 'linear_issue_has_existing_comments') return formatBacklogSeed(event as LinearSeedEvent)
   if (kind === 'linear_issue_added_to_watch') return formatAddedToWatch(event as LinearSeedEvent)
   return `[${kind}] ${JSON.stringify(event).slice(0, 280)}`
 }
 
-// Render one Linear event as the text of an IRC message. linear_comment becomes
-// three lines (header + body + url); everything else is a single line from
-// formatLinearEvent.
+// Render one Linear event as the text of an IRC message. Comment kinds become
+// header + body + url; everything else is a single line from formatLinearEvent.
 export function formatLinearMessage(event: LinearEvent): string {
   if (COMMENT_KINDS.has(event.kind)) {
-    const ev = event as LinearCommentEvent
+    const ev = event as LinearCommentEvent | LinearThreadReplyEvent
     return [
       formatCommentHeader(ev),
       ev.body ?? '',

@@ -17,23 +17,22 @@ export interface LinearStateEvent extends BaseLinearEvent {
   toStatus: string | null
 }
 
-export interface LinearCommentEvent extends BaseLinearEvent {
-  kind: 'linear_comment'
+interface LinearCommentFields extends BaseLinearEvent {
   comment_id: string
   comment_url: string
   author: string | null
   body: string
-  body_preview: string
 }
 
-export interface LinearThreadReplyEvent extends BaseLinearEvent {
+export interface LinearCommentEvent extends LinearCommentFields {
+  kind: 'linear_comment'
+}
+
+export interface LinearThreadReplyEvent extends LinearCommentFields {
   kind: 'linear_thread_reply'
-  comment_id: string
-  comment_url: string
   parent_comment_id: string
   parent_author: string | null
   parent_comment_url: string | null
-  author: string | null
 }
 
 export interface LinearLabelEvent extends BaseLinearEvent {
@@ -225,32 +224,26 @@ function formatCommentEvent(
   parentLookup: Record<string, RawLinearComment>,
 ): LinearCommentEvent | LinearThreadReplyEvent {
   const body = c.body ?? ''
-  const author = c.user?.name ?? null
-  // Linear comment permalinks: <issue.url>#comment-<id>.
-  const commentUrl = `${snap.url ?? ''}#comment-${c.id}`
+  const fields = {
+    ...commentBase(snap),
+    comment_id: c.id,
+    // Linear comment permalinks: <issue.url>#comment-<id>.
+    comment_url: `${snap.url ?? ''}#comment-${c.id}`,
+    author: c.user?.name ?? null,
+    body,
+  }
   if (c.parent?.id) {
     const parent = parentLookup[c.parent.id]
     const parentAuthor = parent?.user?.name ?? null
     return {
       kind: 'linear_thread_reply',
-      ...commentBase(snap),
-      comment_id: c.id,
-      comment_url: commentUrl,
+      ...fields,
       parent_comment_id: c.parent.id,
       parent_author: parentAuthor,
       parent_comment_url: parent ? `${snap.url ?? ''}#comment-${c.parent.id}` : null,
-      author,
     }
   }
-  return {
-    kind: 'linear_comment',
-    ...commentBase(snap),
-    comment_id: c.id,
-    comment_url: commentUrl,
-    author,
-    body,
-    body_preview: body.slice(0, 280),
-  }
+  return { kind: 'linear_comment', ...fields }
 }
 
 export function diffLinearIssue(

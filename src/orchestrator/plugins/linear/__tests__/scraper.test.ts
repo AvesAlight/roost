@@ -129,6 +129,28 @@ describe('LinearScraper.scrapeIssue', () => {
     expect(commentEvents.map(e => (e as { body: string }).body)).toEqual(['oldest', 'newest'])
   })
 
+  const threadWithReply = () => rawIssue({
+    comments: { nodes: [
+      { id: 'c2', body: 'first line\nsecond line', createdAt: '2026-01-02T00:00:00.000Z', user: { name: 'alice' }, parent: { id: 'c1' } },
+      { id: 'c1', body: 'question', createdAt: '2026-01-01T00:00:00.000Z', user: { name: 'bob' }, parent: null },
+    ] },
+  })
+
+  it('new thread reply event carries the reply text', async () => {
+    const prev: LinearIssueSnap = {
+      id: 'uuid-1', identifier: 'C-758', title: 't', url: 'https://x', status: 'In Progress',
+      statusType: 'started', labels: [], seen_comment_ids: ['c1'], seen_github_attachment_ids: [],
+    }
+    const r = await new LinearScraper(mockClient(threadWithReply())).scrapeIssue('C-758', prev)
+    expect(r.events).toMatchObject([{ kind: 'linear_thread_reply', body: 'first line\nsecond line' }])
+  })
+
+  it('backlog thread reply event carries the reply text', async () => {
+    const r = await new LinearScraper(mockClient(threadWithReply())).scrapeIssue('C-758', null)
+    const reply = r.events.find(e => e.kind === 'linear_thread_reply')
+    expect(reply).toMatchObject({ body: 'first line\nsecond line' })
+  })
+
   it('normal diff: emits change events vs. prev snap', async () => {
     const prev: LinearIssueSnap = {
       id: 'uuid-1', identifier: 'C-758', title: 't', url: 'https://x', status: 'In Progress',

@@ -58,38 +58,6 @@ describe('formatLinearEvent — oneline shapes (issue body examples)', () => {
     )
   })
 
-  it('formats linear_thread_reply with parent context', () => {
-    const ev: LinearThreadReplyEvent = {
-      kind: 'linear_thread_reply',
-      identifier: 'C-758',
-      comment_id: 'c2',
-      comment_url: `${url}#comment-c2`,
-      parent_comment_id: 'c1',
-      parent_author: 'bob',
-      parent_comment_url: `${url}#comment-c1`,
-      author: 'alice',
-    }
-    expect(formatLinearEvent(ev)).toBe(
-      `Issue C-758 thread reply by alice on bob's comment — ${url}#comment-c2`
-    )
-  })
-
-  it('formats linear_thread_reply with null parent_author (parent outside snapshot window)', () => {
-    const ev: LinearThreadReplyEvent = {
-      kind: 'linear_thread_reply',
-      identifier: 'C-758',
-      comment_id: 'c2',
-      comment_url: `${url}#comment-c2`,
-      parent_comment_id: 'c1',
-      parent_author: null,
-      parent_comment_url: null,
-      author: 'alice',
-    }
-    expect(formatLinearEvent(ev)).toBe(
-      `Issue C-758 thread reply by alice on ?'s comment — ${url}#comment-c2`
-    )
-  })
-
   it('formats linear_issue_disappeared with both re-watch and unwatch hints', () => {
     const ev: LinearSeedEvent = { kind: 'linear_issue_disappeared', identifier: 'C-758' }
     const out = formatLinearEvent(ev)
@@ -139,10 +107,33 @@ describe('formatLinearMessage', () => {
       comment_url: `${url}#comment-c1`,
       author: 'alice',
       body: 'looks good\nshipping',
-      body_preview: 'looks good\nshipping',
     }
     expect(formatLinearMessage(ev)).toBe(
       `Issue C-758 comment by alice:\nlooks good\nshipping\n${url}#comment-c1`
+    )
+  })
+
+  const reply: LinearThreadReplyEvent = {
+    kind: 'linear_thread_reply',
+    identifier: 'C-758',
+    comment_id: 'c2',
+    comment_url: `${url}#comment-c2`,
+    parent_comment_id: 'c1',
+    parent_author: 'bob',
+    parent_comment_url: `${url}#comment-c1`,
+    author: 'alice',
+    body: 'first line\n\nthird line',
+  }
+
+  it('renders linear_thread_reply as header / body / url', () => {
+    expect(formatLinearMessage(reply)).toBe(
+      `Issue C-758 thread reply by alice on bob's comment:\nfirst line\n\nthird line\n${url}#comment-c2`
+    )
+  })
+
+  it('names an unknown parent author ? (parent outside snapshot window)', () => {
+    expect(formatLinearMessage({ ...reply, parent_author: null, parent_comment_url: null })).toBe(
+      `Issue C-758 thread reply by alice on ?'s comment:\nfirst line\n\nthird line\n${url}#comment-c2`
     )
   })
 
